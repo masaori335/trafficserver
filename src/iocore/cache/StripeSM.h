@@ -34,6 +34,7 @@
 
 #include "tscore/CryptoHash.h"
 #include "tscore/List.h"
+#include "tsutil/Bravo.h"
 
 #include <atomic>
 
@@ -130,7 +131,6 @@ public:
 
   CacheDisk *disk{};
 
-  OpenDir              open_dir;
   RamCache            *ram_cache = nullptr;
   DLL<EvacuationBlock> lookaside[LOOKASIDE_SIZE];
   CacheEvacuateDocVC  *doc_evacuator = nullptr;
@@ -154,12 +154,16 @@ public:
 
   int recover_data();
 
+  // OpenDir API
   int           open_write(CacheVC *cont, int allow_if_writers, int max_writers);
   int           open_write_lock(CacheVC *cont, int allow_if_writers, int max_writers);
   int           close_write(CacheVC *cont);
-  int           begin_read(CacheVC *cont) const;
   OpenDirEntry *open_read(const CryptoHash *key) const;
-  int           close_read(CacheVC *cont) const;
+  bool          has_writer(const CryptoHash *key) const;
+
+  // PreservationTable API
+  int begin_read(CacheVC *cont) const;
+  int close_read(CacheVC *cont) const;
 
   int clear_dir_aio();
   int clear_dir();
@@ -289,7 +293,20 @@ public:
   }
 
 private:
-  mutable PreservationTable _preserved_dirs;
+  /**
+    Reader-Writer lock to cover OpenDir access.
+    For now, only OpenDir access is covered, but when we clarify other functions as reader or writer, we can use this shared_mutex
+    for them to reduce current heavy lock contention of StripeSM::mutex.
+
+    Lock ordering: stripe mutex must be acquired before _shared_mutex when both are needed
+    (e.g. open_write_lock holds stripe mutex then calls open_write which acquires _shared_mutex).
+    Never acquire stripe mutex while holding _shared_mutex.
+   */
+  mutable ts::bravo::shared_mutex _shared_mutex;
+  mutable PreservationTable       _preserved_dirs;
+
+  // All access to this OpenDir requires _shared_mutex lock guard
+  OpenDir _open_dir;
 
   /// @internal Whether the directory read from disk has the stripe magic, a supported version, and write positions in the stripe.
   bool _dir_header_is_valid() const;
@@ -322,7 +339,18 @@ StripeSM::cancel_trigger()
 inline OpenDirEntry *
 StripeSM::open_read(const CryptoHash *key) const
 {
-  return open_dir.open_read(key);
+  ink_assert(mutex->thread_holding == this_ethread());
+  ts::bravo::shared_lock lock(_shared_mutex);
+
+  return _open_dir.open_read(key);
+}
+
+inline bool
+StripeSM::has_writer(const CryptoHash *key) const
+{
+  ts::bravo::shared_lock lock(_shared_mutex);
+
+  return _open_dir.open_read(key) != nullptr;
 }
 
 inline int

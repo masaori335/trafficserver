@@ -225,12 +225,20 @@ struct OpenDirEntry {
   }
 };
 
-struct OpenDir {
-  DLL<OpenDirEntry> bucket[OPEN_DIR_BUCKETS];
-
-  int           open_write(CacheVC *c, int allow_if_writers, int max_writers);
-  int           close_write(CacheVC *c);
+/**
+  Owned by StripeSM. All access to this OpenDir requires lock guard of StripeSM::_shared_mutex.
+ */
+class OpenDir
+{
+public:
+  // writer
+  int open_write(CacheVC *c, int allow_if_writers, int max_writers);
+  int close_write(CacheVC *c);
+  // reader
   OpenDirEntry *open_read(const CryptoHash *key) const;
+
+private:
+  DLL<OpenDirEntry> _bucket[OPEN_DIR_BUCKETS];
 };
 
 struct CacheSync : public Continuation {

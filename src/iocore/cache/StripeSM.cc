@@ -1429,6 +1429,7 @@ StripeSM::shutdown(EThread *shutdown_thread)
 int
 StripeSM::open_write(CacheVC *cont, int allow_if_writers, int max_writers)
 {
+  ink_assert(mutex->thread_holding == this_ethread());
   StripeSM *stripe    = this;
   bool      agg_error = false;
   if (!cont->f.remove) {
@@ -1445,8 +1446,12 @@ StripeSM::open_write(CacheVC *cont, int allow_if_writers, int max_writers)
     return ECACHE_WRITE_FAIL;
   }
 
-  if (open_dir.open_write(cont, allow_if_writers, max_writers)) {
-    return 0;
+  {
+    std::lock_guard lock(_shared_mutex);
+
+    if (_open_dir.open_write(cont, allow_if_writers, max_writers)) {
+      return 0;
+    }
   }
   return ECACHE_DOC_BUSY;
 }
@@ -1465,7 +1470,10 @@ StripeSM::open_write_lock(CacheVC *cont, int allow_if_writers, int max_writers)
 int
 StripeSM::close_write(CacheVC *cont)
 {
-  return open_dir.close_write(cont);
+  ink_assert(mutex->thread_holding == this_ethread());
+  std::lock_guard lock(_shared_mutex);
+
+  return _open_dir.close_write(cont);
 }
 
 void
