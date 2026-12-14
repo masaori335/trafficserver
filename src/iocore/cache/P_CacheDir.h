@@ -290,8 +290,12 @@ public:
   Directory(const Directory &)            = delete;
   Directory &operator=(const Directory &) = delete;
 
-  int   segments{};
-  off_t buckets{};
+  /** Splits @a total_buckets evenly into as few segments as keep every entry of a segment within reach of the 16-bit
+   * links that chain them. Only before allocate(), which lays the bytes out by this geometry.
+   */
+  void  set_geometry(off_t total_buckets);
+  int   segments() const;
+  off_t buckets() const; ///< Buckets per segment.
 
   /** Backs the directory with @a size bytes, laid out as the header, the entries from offset @a header_size on, and
    * the footer in the last @a footer_size bytes. Called at most once.
@@ -376,6 +380,8 @@ public:
   int clear_corrupt_segments(off_t max_offset);
 
 private:
+  int                 _segments{0};
+  off_t               _buckets{0};
   char               *_raw_dir{nullptr};
   std::size_t         _raw_dir_size{0};
   bool                _raw_dir_huge{false}; ///< Whether @c _raw_dir came from the hugepage allocator, which frees differently.
@@ -508,9 +514,21 @@ dir_bucket_row(Dir *b, int64_t i)
 }
 
 inline int
+Directory::segments() const
+{
+  return this->_segments;
+}
+
+inline off_t
+Directory::buckets() const
+{
+  return this->_buckets;
+}
+
+inline int
 Directory::entries() const
 {
-  return this->buckets * DIR_DEPTH * this->segments;
+  return this->_buckets * DIR_DEPTH * this->_segments;
 }
 
 inline const char *
@@ -552,7 +570,8 @@ Directory::_writable_footer()
 inline const Dir *
 Directory::get_segment(int s) const
 {
-  return reinterpret_cast<const Dir *>((reinterpret_cast<const char *>(this->_dir)) + (s * this->buckets) * DIR_DEPTH * SIZEOF_DIR);
+  return reinterpret_cast<const Dir *>((reinterpret_cast<const char *>(this->_dir)) +
+                                       (s * this->_buckets) * DIR_DEPTH * SIZEOF_DIR);
 }
 
 inline Dir *
@@ -576,7 +595,7 @@ Directory::_writable_entry(int64_t i)
 inline int
 Directory::max_bucket_depth() const
 {
-  return (DIR_DEPTH - 1) * this->buckets + 1;
+  return (DIR_DEPTH - 1) * this->_buckets + 1;
 }
 
 inline void

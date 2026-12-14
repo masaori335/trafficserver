@@ -561,3 +561,33 @@ TEST_CASE("Directory header writers keep the cursor, the serials and the footer 
     CHECK(header.dirty == 0);
   }
 }
+
+/// The most buckets a segment holds while its entry offsets still fit the 16-bit links.
+constexpr off_t MAX_SEGMENT_BUCKETS = (1 << 16) / DIR_DEPTH;
+
+struct GeometryCase {
+  char const *description;   ///< What the case exercises.
+  off_t       total_buckets; ///< Buckets the stripe asks the directory for.
+  int         segments;      ///< Segments the directory splits them into.
+  off_t       buckets;       ///< Buckets per segment.
+};
+
+TEST_CASE("set_geometry splits the buckets evenly over as few segments as fit the links")
+{
+  auto const test = GENERATE(values<GeometryCase>({
+    {"a single bucket",                   1,                           1, 1                              },
+    {"exactly one full segment",          MAX_SEGMENT_BUCKETS,         1, MAX_SEGMENT_BUCKETS            },
+    {"one bucket past a full segment",    MAX_SEGMENT_BUCKETS + 1,     2, MAX_SEGMENT_BUCKETS / 2 + 1    },
+    {"three full segments",               3 * MAX_SEGMENT_BUCKETS,     3, MAX_SEGMENT_BUCKETS            },
+    {"a count the segments don't divide", 2 * MAX_SEGMENT_BUCKETS + 1, 3, 2 * MAX_SEGMENT_BUCKETS / 3 + 1},
+  }));
+  CAPTURE(test.description, test.total_buckets);
+
+  Directory directory;
+  directory.set_geometry(test.total_buckets);
+
+  CHECK(directory.segments() == test.segments);
+  CHECK(directory.buckets() == test.buckets);
+  CHECK(directory.buckets() <= MAX_SEGMENT_BUCKETS);
+  CHECK(directory.segments() * directory.buckets() >= test.total_buckets);
+}

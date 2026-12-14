@@ -176,6 +176,14 @@ dir_bucket_loop_check(const Dir *start_dir, const Dir *seg)
 }
 
 void
+Directory::set_geometry(off_t total_buckets)
+{
+  ink_release_assert(this->_raw_dir == nullptr);
+  this->_segments = (total_buckets + (((1 << 16) - 1) / DIR_DEPTH)) / ((1 << 16) / DIR_DEPTH);
+  this->_buckets  = (total_buckets + this->_segments - 1) / this->_segments;
+}
+
+void
 Directory::allocate(const char *shm_key, std::size_t size, int header_size, int footer_size)
 {
   ink_release_assert(this->_raw_dir == nullptr);
@@ -245,7 +253,7 @@ void
 Directory::reset(off_t start, std::uint32_t sector_size)
 {
   memset(this->_raw_dir, 0, this->_raw_dir_size);
-  for (int s = 0; s < this->segments; s++) {
+  for (int s = 0; s < this->_segments; s++) {
     this->init_segment(s, nullptr);
   }
 
@@ -310,7 +318,7 @@ Directory::_segment_entries_used(int s) const
 {
   const Dir *seg  = this->get_segment(s);
   int        used = 0;
-  for (int b = 0; b < this->buckets; b++) {
+  for (int b = 0; b < this->_buckets; b++) {
     const Dir *bucket = dir_bucket(b, seg);
     for (int l = 0; l < DIR_DEPTH; l++) {
       if (dir_offset(dir_bucket_row(bucket, l))) {
@@ -337,9 +345,9 @@ Directory::init_segment(int s, Stripe *stripe)
   this->_writable_header()->freelist[s] = 0;
   Dir *seg                              = this->_writable_segment(s);
   int  l, b;
-  memset(static_cast<void *>(seg), 0, SIZEOF_DIR * DIR_DEPTH * this->buckets);
+  memset(static_cast<void *>(seg), 0, SIZEOF_DIR * DIR_DEPTH * this->_buckets);
   for (l = 1; l < DIR_DEPTH; l++) {
-    for (b = 0; b < this->buckets; b++) {
+    for (b = 0; b < this->_buckets; b++) {
       Dir *bucket = dir_bucket(b, seg);
       this->_free_entry(dir_bucket_row(bucket, l), s);
     }
@@ -369,7 +377,7 @@ Directory::freelist_length(int s)
   const Dir *e    = dir_from_offset(this->get_header()->freelist[s], seg);
   // The caller owns the gauges for the count this returns.
   if (this->bucket_loop_fix(e, s, nullptr)) {
-    return (DIR_DEPTH - 1) * this->buckets;
+    return (DIR_DEPTH - 1) * this->_buckets;
   }
   while (e) {
     free++;
@@ -399,7 +407,7 @@ Directory::check_segment(int s) const
 {
   const Dir *seg = this->get_segment(s);
 
-  for (int i = 0; i < this->buckets; i++) {
+  for (int i = 0; i < this->_buckets; i++) {
     const Dir *b = dir_bucket(i, seg);
     if (!(this->bucket_length(b, s) >= 0)) {
       return 0;
@@ -418,7 +426,7 @@ int
 Directory::check() const
 {
   Dbg(dbg_ctl_cache_check_dir, "inside check dir");
-  for (int s = 0; s < this->segments; s++) {
+  for (int s = 0; s < this->_segments; s++) {
     if (!this->check_segment(s)) {
       return 0;
     }
@@ -430,7 +438,7 @@ bool
 Directory::segment_links_valid(int s) const
 {
   const Dir        *seg     = this->get_segment(s);
-  int64_t           entries = this->buckets * DIR_DEPTH;
+  int64_t           entries = this->_buckets * DIR_DEPTH;
   std::vector<bool> seen(entries);
 
   auto walk = [&](int64_t next) {
@@ -446,7 +454,7 @@ Directory::segment_links_valid(int s) const
     return true;
   };
 
-  for (int64_t b = 0; b < this->buckets; b++) {
+  for (int64_t b = 0; b < this->_buckets; b++) {
     if (!walk(dir_next(dir_bucket(b, seg)))) {
       return false;
     }
@@ -458,7 +466,7 @@ bool
 Directory::_segment_offsets_valid(int s, off_t max_offset) const
 {
   const Dir *seg     = this->get_segment(s);
-  int64_t    entries = this->buckets * DIR_DEPTH;
+  int64_t    entries = this->_buckets * DIR_DEPTH;
 
   for (int64_t i = 0; i < entries; i++) {
     if (dir_offset(dir_in_seg(seg, i)) > max_offset) {
@@ -475,7 +483,7 @@ int
 Directory::clear_corrupt_segments(off_t max_offset)
 {
   int cleared = 0;
-  for (int s = 0; s < this->segments; s++) {
+  for (int s = 0; s < this->_segments; s++) {
     if (!this->segment_links_valid(s) || !this->_segment_offsets_valid(s, max_offset)) {
       Dbg(dbg_ctl_cache_check_dir, "segment %d has corrupt links or offsets, clearing", s);
       this->init_segment(s, nullptr);
@@ -520,7 +528,7 @@ void
 Directory::clean_segment(int s, StripeSM *stripe)
 {
   Dir *seg = this->_writable_segment(s);
-  for (int64_t i = 0; i < this->buckets; i++) {
+  for (int64_t i = 0; i < this->_buckets; i++) {
     this->_clean_bucket(dir_bucket(i, seg), s, stripe);
     ink_assert(!dir_next(dir_bucket(i, seg)) || dir_offset(dir_bucket(i, seg)));
   }
@@ -529,7 +537,7 @@ Directory::clean_segment(int s, StripeSM *stripe)
 void
 Directory::cleanup(StripeSM *stripe)
 {
-  for (int64_t i = 0; i < this->segments; i++) {
+  for (int64_t i = 0; i < this->_segments; i++) {
     this->clean_segment(i, stripe);
   }
   CHECK_DIR(d);
@@ -560,7 +568,7 @@ Directory::_freelist_clean(int s, StripeSM *stripe)
   Warning("cache directory overflow on '%s' segment %d, purging...", stripe->disk->path, s);
   int  n   = 0;
   Dir *seg = this->_writable_segment(s);
-  for (int bi = 0; bi < this->buckets; bi++) {
+  for (int bi = 0; bi < this->_buckets; bi++) {
     Dir *b = dir_bucket(bi, seg);
     for (int l = 0; l < DIR_DEPTH; l++) {
       Dir *e = dir_bucket_row(b, l);
@@ -613,8 +621,8 @@ int
 Directory::probe(const CacheKey *key, const StripeSM *stripe, Dir *result, const Dir **last_collision) const
 {
   ink_assert(stripe->mutex->thread_holding == this_ethread());
-  int        s         = key->slice32(0) % this->segments;
-  int        b         = key->slice32(1) % this->buckets;
+  int        s         = key->slice32(0) % this->_segments;
+  int        b         = key->slice32(1) % this->_buckets;
   const Dir *seg       = this->get_segment(s);
   const Dir *e         = nullptr;
   const Dir *collision = *last_collision;
@@ -682,8 +690,8 @@ int
 Directory::insert(const CacheKey *key, StripeSM *stripe, const Dir *to_part)
 {
   ink_assert(stripe->mutex->thread_holding == this_ethread());
-  int s  = key->slice32(0) % this->segments, l;
-  int bi = key->slice32(1) % this->buckets;
+  int s  = key->slice32(0) % this->_segments, l;
+  int bi = key->slice32(1) % this->_buckets;
   ink_assert(dir_approx_size(to_part) <= MAX_FRAG_SIZE + sizeof(Doc));
   Dir *seg = this->_writable_segment(s);
   Dir *e   = nullptr;
@@ -760,8 +768,8 @@ int
 Directory::overwrite(const CacheKey *key, StripeSM *stripe, const Dir *dir, const Dir *overwrite, bool must_overwrite)
 {
   ink_assert(stripe->mutex->thread_holding == this_ethread());
-  int          s   = key->slice32(0) % this->segments, l;
-  int          bi  = key->slice32(1) % this->buckets;
+  int          s   = key->slice32(0) % this->_segments, l;
+  int          bi  = key->slice32(1) % this->_buckets;
   Dir         *seg = this->_writable_segment(s);
   Dir         *e   = nullptr;
   Dir         *b   = dir_bucket(bi, seg);
@@ -846,8 +854,8 @@ int
 Directory::remove(const CacheKey *key, StripeSM *stripe, const Dir *del)
 {
   ink_assert(stripe->mutex->thread_holding == this_ethread());
-  int  s   = key->slice32(0) % this->segments;
-  int  b   = key->slice32(1) % this->buckets;
+  int  s   = key->slice32(0) % this->_segments;
+  int  b   = key->slice32(1) % this->_buckets;
   Dir *seg = this->_writable_segment(s);
   Dir *e = nullptr, *p = nullptr;
   CHECK_DIR(vol);
@@ -1059,10 +1067,10 @@ Directory::entries_used()
 {
   uint64_t full  = 0;
   uint64_t sfull = 0;
-  for (int s = 0; s < this->segments; full += sfull, s++) {
+  for (int s = 0; s < this->_segments; full += sfull, s++) {
     const Dir *seg = this->get_segment(s);
     sfull          = 0;
-    for (int b = 0; b < this->buckets; b++) {
+    for (int b = 0; b < this->_buckets; b++) {
       const Dir *e = dir_bucket(b, seg);
       // The caller owns the gauges for the count this returns.
       if (this->bucket_loop_fix(e, s, nullptr)) {

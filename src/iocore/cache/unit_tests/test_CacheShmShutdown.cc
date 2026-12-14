@@ -415,7 +415,7 @@ TEST_CASE("A small stripe's directory validates with in-use entries", "[cache][s
     disk.hw_sector_size = 512;
     stripe.clear_dir();
 
-    REQUIRE(static_cast<int64_t>(stripe.directory.buckets) * DIR_DEPTH < (1 << 13));
+    REQUIRE(static_cast<int64_t>(stripe.directory.buckets()) * DIR_DEPTH < (1 << 13));
     REQUIRE(stripe.shm_directory_is_valid());
 
     // Flagged the way a real first fragment is.
@@ -423,7 +423,7 @@ TEST_CASE("A small stripe's directory validates with in-use entries", "[cache][s
     dir_set_offset(e, 1);
     dir_set_head(e, 1);
     dir_set_tag(e, 0xfff);
-    REQUIRE(dir_prev(e) > static_cast<int64_t>(stripe.directory.buckets) * DIR_DEPTH);
+    REQUIRE(dir_prev(e) > static_cast<int64_t>(stripe.directory.buckets()) * DIR_DEPTH);
 
     CHECK(stripe.shm_directory_is_valid());
   }
@@ -541,8 +541,8 @@ TEST_CASE("An entry unlinked from the free list but never filled fails the attac
 
     // The free list that remains is self-consistent, so a reachability-only walk of it sees nothing wrong.
     REQUIRE(dir_is_empty(torn));
-    REQUIRE(dir_next(torn) < static_cast<int64_t>(stripe.directory.buckets) * DIR_DEPTH);
-    REQUIRE(dir_prev(torn) < static_cast<int64_t>(stripe.directory.buckets) * DIR_DEPTH);
+    REQUIRE(dir_next(torn) < static_cast<int64_t>(stripe.directory.buckets()) * DIR_DEPTH);
+    REQUIRE(dir_prev(torn) < static_cast<int64_t>(stripe.directory.buckets()) * DIR_DEPTH);
 
     CHECK_FALSE(stripe.shm_directory_is_valid());
   }

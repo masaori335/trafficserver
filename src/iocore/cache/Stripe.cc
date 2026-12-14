@@ -127,15 +127,8 @@ Stripe::_init_data_internal(int avg_obj_size)
     avg_obj_size = cache_config_min_average_object_size;
   }
 
-  // step1: calculate the number of entries.
   off_t total_entries = (this->len - (this->start - this->skip)) / avg_obj_size;
-  // step2: calculate the number of buckets
-  off_t total_buckets = total_entries / DIR_DEPTH;
-  // step3: calculate the number of segments, no segment has more than 16384 buckets
-  this->directory.segments = (total_buckets + (((1 << 16) - 1) / DIR_DEPTH)) / ((1 << 16) / DIR_DEPTH);
-  // step4: divide total_buckets into segments on average.
-  this->directory.buckets = (total_buckets + this->directory.segments - 1) / this->directory.segments;
-  // step5: set the start pointer.
+  this->directory.set_geometry(total_entries / DIR_DEPTH);
   this->start = this->skip + 2 * this->dirlen();
 }
 
@@ -177,11 +170,11 @@ Stripe::_shm_directory_is_valid() const
     return false;
   }
 
-  const int64_t segment_entries = static_cast<int64_t>(this->directory.buckets) * DIR_DEPTH;
+  const int64_t segment_entries = static_cast<int64_t>(this->directory.buckets()) * DIR_DEPTH;
 
   std::vector<bool> visited;
 
-  for (int s = 0; s < this->directory.segments; s++) {
+  for (int s = 0; s < this->directory.segments(); s++) {
     if (this->directory.get_header()->freelist[s] >= segment_entries) {
       return false;
     }
@@ -251,7 +244,7 @@ Stripe::_shm_segment_membership_is_valid(int s, const Dir *seg, int64_t segment_
     node          = dir_next(e);
   }
 
-  for (int64_t b = 0; b < this->directory.buckets; b++) {
+  for (int64_t b = 0; b < this->directory.buckets(); b++) {
     const int64_t root = b * DIR_DEPTH;
 
     // A root is reachable only as a root: init_segment() frees rows 1..DIR_DEPTH-1 onto the free list, never row 0.
@@ -291,7 +284,7 @@ Stripe::dir_check()
   int              hist[SEGMENT_HISTOGRAM_WIDTH + 1] = {0};
   unsigned short   chain_tag[MAX_ENTRIES_PER_SEGMENT];
   int32_t          chain_mark[MAX_ENTRIES_PER_SEGMENT];
-  uint64_t         total_buckets = directory.buckets * directory.segments;
+  uint64_t         total_buckets = directory.buckets() * directory.segments();
   uint64_t         total_entries = total_buckets * DIR_DEPTH;
   int              frag_demographics[1 << DIR_SIZE_WIDTH][DIR_BLOCK_SIZES];
 
@@ -306,11 +299,11 @@ Stripe::dir_check()
 
   printf("Stripe '[%s]'\n", hash_text.get());
   printf("  Directory Bytes: %" PRIu64 "\n", total_buckets * SIZEOF_DIR);
-  printf("  Segments:  %d\n", directory.segments);
-  printf("  Buckets per segment:   %" PRIu64 "\n", directory.buckets);
+  printf("  Segments:  %d\n", directory.segments());
+  printf("  Buckets per segment:   %" PRIu64 "\n", directory.buckets());
   printf("  Entries:   %" PRIu64 "\n", total_entries);
 
-  for (int s = 0; s < directory.segments; s++) {
+  for (int s = 0; s < directory.segments(); s++) {
     const Dir *seg                = this->directory.get_segment(s);
     int        seg_chain_max      = 0;
     int        seg_empty          = 0;
@@ -323,7 +316,7 @@ Stripe::dir_check()
     ink_zero(chain_tag);
     memset(chain_mark, -1, sizeof(chain_mark));
 
-    for (int b = 0; b < directory.buckets; b++) {
+    for (int b = 0; b < directory.buckets(); b++) {
       const Dir *root = dir_bucket(b, seg);
       int        h    = 0; // chain length starting in this bucket
 

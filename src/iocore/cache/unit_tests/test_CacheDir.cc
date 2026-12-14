@@ -148,7 +148,7 @@ public:
     CacheKey key;
     rand_CacheKey(&key);
 
-    int  s   = key.slice32(0) % stripe->directory.segments, i, j;
+    int  s   = key.slice32(0) % stripe->directory.segments(), i, j;
     Dir *seg = DirectoryTestAccess::segment(stripe->directory, s);
 
     // test insert
@@ -164,7 +164,7 @@ public:
     CHECK(static_cast<unsigned int>(inserted - free) <= 1);
 
     // test delete
-    for (i = 0; i < stripe->directory.buckets; i++) {
+    for (i = 0; i < stripe->directory.buckets(); i++) {
       for (j = 0; j < DIR_DEPTH; j++) {
         dir_set_offset(dir_bucket_row(dir_bucket(i, seg), j), 0); // delete
       }
@@ -215,7 +215,7 @@ public:
     auto count_segment_entries = [&](int seg_index) {
       const Dir *seg_dir = stripe->directory.get_segment(seg_index);
       int        used    = 0;
-      for (int b = 0; b < stripe->directory.buckets; b++) {
+      for (int b = 0; b < stripe->directory.buckets(); b++) {
         for (int l = 0; l < DIR_DEPTH; l++) {
           if (dir_offset(dir_bucket_row(dir_bucket(b, seg_dir), l))) {
             used++;
@@ -240,8 +240,8 @@ public:
       stripe->clear_dir();
 
       rand_CacheKey(&key);
-      s1 = key.slice32(0) % stripe->directory.segments;
-      b1 = key.slice32(1) % stripe->directory.buckets;
+      s1 = key.slice32(0) % stripe->directory.segments();
+      b1 = key.slice32(1) % stripe->directory.buckets();
 
       dir_clear(&dir1);
       dir_set_offset(&dir1, 1);
@@ -323,8 +323,8 @@ public:
     // nothing: its freelist_length() walks the free list, not the bucket chain.
     stripe->clear_dir();
     rand_CacheKey(&key);
-    s1                                                      = key.slice32(0) % stripe->directory.segments;
-    b1                                                      = key.slice32(1) % stripe->directory.buckets;
+    s1                                                      = key.slice32(0) % stripe->directory.segments();
+    b1                                                      = key.slice32(1) % stripe->directory.buckets();
     DirectoryTestAccess::header(stripe->directory)->agg_pos = DirectoryTestAccess::header(stripe->directory)->write_pos += 1024;
     dir_clear(&dir1);
     dir_set_offset(&dir1, 1);
@@ -347,7 +347,7 @@ public:
         dir_set_next(e, next_index);
       };
       int64_t prev = 0;
-      for (int64_t b = 0; b < stripe->directory.buckets; b++) {
+      for (int64_t b = 0; b < stripe->directory.buckets(); b++) {
         for (int64_t l = 1; l < DIR_DEPTH; l++) {
           link_next(prev, b * DIR_DEPTH + l);
           prev = b * DIR_DEPTH + l;
@@ -364,8 +364,8 @@ public:
     Dbg(dbg_ctl_cache_dir_test, "stale entry test");
     {
       rand_CacheKey(&key);
-      s1 = key.slice32(0) % stripe->directory.segments;
-      b1 = key.slice32(1) % stripe->directory.buckets;
+      s1 = key.slice32(0) % stripe->directory.segments();
+      b1 = key.slice32(1) % stripe->directory.buckets();
 
       // Out of phase and behind the write cursor is what a cache cycle wrap leaves behind: the entry's blocks have
       // been overwritten, so it is stale.
@@ -393,8 +393,8 @@ public:
     Dbg(dbg_ctl_cache_dir_test, "stale entry ahead of a live one test");
     {
       rand_CacheKey(&key);
-      s1 = key.slice32(0) % stripe->directory.segments;
-      b1 = key.slice32(1) % stripe->directory.buckets;
+      s1 = key.slice32(0) % stripe->directory.segments();
+      b1 = key.slice32(1) % stripe->directory.buckets();
 
       DirectoryTestAccess::header(stripe->directory)->agg_pos = DirectoryTestAccess::header(stripe->directory)->write_pos += 1024;
 
@@ -436,8 +436,8 @@ public:
     Dbg(dbg_ctl_cache_dir_test, "stale and live entries sharing an offset test");
     {
       rand_CacheKey(&key);
-      s1 = key.slice32(0) % stripe->directory.segments;
-      b1 = key.slice32(1) % stripe->directory.buckets;
+      s1 = key.slice32(0) % stripe->directory.segments();
+      b1 = key.slice32(1) % stripe->directory.buckets();
 
       Dir stale;
       dir_clear(&stale);
@@ -518,7 +518,7 @@ public:
       CHECK(stripe->directory.get_header()->dirty == 1);
       CHECK(stripe->directory.segment_links_valid(s));
       CHECK(dir_offset(head) == 0);
-      CHECK(stripe->directory.freelist_length(s) == (DIR_DEPTH - 1) * stripe->directory.buckets);
+      CHECK(stripe->directory.freelist_length(s) == (DIR_DEPTH - 1) * stripe->directory.buckets());
 
       stripe->directory.clean_segment(s, stripe);
       CHECK(stripe->directory.segment_links_valid(s));
