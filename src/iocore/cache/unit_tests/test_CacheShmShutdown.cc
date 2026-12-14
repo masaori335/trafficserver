@@ -470,7 +470,7 @@ TEST_CASE("A directory entry starting past the stripe fails the attach gate", "[
 }
 
 // A cycle in a segment's free list is made of in-range links, so the per-entry bounds pass, and check_segment() walks the
-// bucket chains rather than the free list. Left unchecked, freelist_pop() writes a link over a live entry's tag bits.
+// bucket chains rather than the free list. Left unchecked, _freelist_pop() writes a link over a live entry's tag bits.
 TEST_CASE("A cyclic segment free list fails the attach gate", "[cache][shm]")
 {
   unlink_test_segments();
@@ -577,7 +577,7 @@ TEST_CASE("An empty entry linked into a bucket chain fails the attach gate", "[c
     dir_set_head(root, 1);
     REQUIRE(stripe.shm_directory_is_valid());
 
-    // Pop the head cleanly, the way freelist_pop() does, then link it in without filling it.
+    // Pop the head cleanly, the way _freelist_pop() does, then link it in without filling it.
     const uint16_t head                  = stripe.directory.header->freelist[0];
     Dir           *e                     = dir_in_seg(seg, head);
     stripe.directory.header->freelist[0] = dir_next(e);

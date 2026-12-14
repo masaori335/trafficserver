@@ -421,22 +421,22 @@ Directory::clear_corrupt_segments(off_t max_offset)
   return cleared;
 }
 
-inline void
-dir_clean_bucket(Dir *b, int s, StripeSM *stripe)
+void
+Directory::_clean_bucket(Dir *b, int s, StripeSM *stripe)
 {
   Dir *e = b, *p = nullptr;
-  Dir *seg        = stripe->directory.get_segment(s);
+  Dir *seg        = this->get_segment(s);
   int  loop_count = 0;
   do {
     // Past the longest legitimate chain, so the chain is corrupt.
-    if (++loop_count > stripe->directory.max_bucket_depth()) {
-      stripe->directory.bucket_loop_fix(b, s, stripe);
+    if (++loop_count > this->max_bucket_depth()) {
+      this->bucket_loop_fix(b, s, stripe);
       return;
     }
     if (!stripe->dir_valid(e) || !dir_offset(e)) {
       if (dbg_ctl_dir_clean.on()) {
         Dbg(dbg_ctl_dir_clean, "cleaning Stripe:%s: %p tag %X boffset %" PRId64 " b %p p %p bucket len %d", stripe->hash_text.get(),
-            e, dir_tag(e), dir_offset(e), b, p, stripe->directory.bucket_length(b, s));
+            e, dir_tag(e), dir_offset(e), b, p, this->bucket_length(b, s));
       }
       if (dir_offset(e)) {
         ts::Metrics::Gauge::decrement(cache_rsb.direntries_used);
@@ -444,7 +444,7 @@ dir_clean_bucket(Dir *b, int s, StripeSM *stripe)
       }
       // Match cache_dir_remove arguments
       ATS_PROBE7(cache_dir_remove_clean_bucket, stripe->fd, s, dir_to_offset(e, seg), dir_offset(e), dir_approx_size(e), 0, 0);
-      e = stripe->directory.delete_entry(e, p, s);
+      e = this->delete_entry(e, p, s);
       continue;
     }
     p = e;
@@ -457,7 +457,7 @@ Directory::clean_segment(int s, StripeSM *stripe)
 {
   Dir *seg = this->get_segment(s);
   for (int64_t i = 0; i < this->buckets; i++) {
-    dir_clean_bucket(dir_bucket(i, seg), s, stripe);
+    this->_clean_bucket(dir_bucket(i, seg), s, stripe);
     ink_assert(!dir_next(dir_bucket(i, seg)) || dir_offset(dir_bucket(i, seg)));
   }
 }
@@ -487,16 +487,16 @@ Directory::clear_range(off_t start, off_t end, StripeSM *stripe)
 }
 
 void
-freelist_clean(int s, StripeSM *stripe)
+Directory::_freelist_clean(int s, StripeSM *stripe)
 {
-  stripe->directory.clean_segment(s, stripe);
-  if (stripe->directory.header->freelist[s]) {
+  this->clean_segment(s, stripe);
+  if (this->header->freelist[s]) {
     return;
   }
   Warning("cache directory overflow on '%s' segment %d, purging...", stripe->disk->path, s);
   int  n   = 0;
-  Dir *seg = stripe->directory.get_segment(s);
-  for (int bi = 0; bi < stripe->directory.buckets; bi++) {
+  Dir *seg = this->get_segment(s);
+  for (int bi = 0; bi < this->buckets; bi++) {
     Dir *b = dir_bucket(bi, seg);
     for (int l = 0; l < DIR_DEPTH; l++) {
       Dir *e = dir_bucket_row(b, l);
@@ -507,25 +507,25 @@ freelist_clean(int s, StripeSM *stripe)
       }
     }
   }
-  stripe->directory.clean_segment(s, stripe);
+  this->clean_segment(s, stripe);
 }
 
-inline Dir *
-freelist_pop(int s, StripeSM *stripe)
+Dir *
+Directory::_freelist_pop(int s, StripeSM *stripe)
 {
-  Dir *seg = stripe->directory.get_segment(s);
-  Dir *e   = dir_from_offset(stripe->directory.header->freelist[s], seg);
+  Dir *seg = this->get_segment(s);
+  Dir *e   = dir_from_offset(this->header->freelist[s], seg);
   if (!e) {
-    freelist_clean(s, stripe);
+    this->_freelist_clean(s, stripe);
     return nullptr;
   }
-  stripe->directory.header->freelist[s] = dir_next(e);
+  this->header->freelist[s] = dir_next(e);
   // if the freelist if bad, punt.
   if (dir_offset(e)) {
-    stripe->directory.init_segment(s, stripe);
+    this->init_segment(s, stripe);
     return nullptr;
   }
-  Dir *h = dir_from_offset(stripe->directory.header->freelist[s], seg);
+  Dir *h = dir_from_offset(this->header->freelist[s], seg);
   if (h) {
     dir_set_prev(h, 0);
   }
@@ -594,7 +594,7 @@ Lagain:
           return 1;
         }
         // Stale entry, left in place: reclaiming it here would make every lookup a writer. A writer collects it
-        // instead -- Directory::cleanup() at each cache cycle wrap, or freelist_clean() on freelist exhaustion.
+        // instead -- Directory::cleanup() at each cache cycle wrap, or _freelist_clean() on freelist exhaustion.
       } else {
         DDbg(dbg_ctl_dir_probe_tag, "tag mismatch %p %X vs expected %X", e, dir_tag(e), key->slice32(3));
       }
@@ -648,7 +648,7 @@ Lagain:
     }
   }
   // get one from the freelist
-  e = freelist_pop(s, stripe);
+  e = this->_freelist_pop(s, stripe);
   if (!e) {
     goto Lagain;
   }
@@ -747,7 +747,7 @@ Lagain:
     }
   }
   // get one from the freelist
-  e = freelist_pop(s, stripe);
+  e = this->_freelist_pop(s, stripe);
   if (!e) {
     goto Lagain;
   }

@@ -241,7 +241,7 @@ Stripe::_shm_segment_membership_is_valid(int s, const Dir *seg, int64_t segment_
     }
     const Dir *e = dir_in_seg(seg, node);
 
-    // Every producer (Directory::free_entry, delete_entry, freelist_pop, unlink_from_freelist) clears the entry and
+    // Every producer (Directory::free_entry, delete_entry, _freelist_pop, unlink_from_freelist) clears the entry and
     // leaves prev pointing back at the node nearer the head, so a mismatch means the list was left half-updated.
     if (!dir_is_empty(e) || dir_prev(e) != prev) {
       return false;

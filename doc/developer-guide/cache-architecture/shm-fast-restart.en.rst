@@ -452,7 +452,7 @@ attach:
 
   The same pass subsumes what a free-list-only walk caught: an in-range cycle such
   as ``A -> B -> A`` satisfies every per-entry check and is invisible to
-  ``check_segment()``, and attached it lets ``freelist_pop()`` hand out an entry
+  ``check_segment()``, and attached it lets ``_freelist_pop()`` hand out an entry
   twice. The invariant being proved is the one the live code maintains --
   ``init_segment()`` frees rows 1..``DIR_DEPTH``-1 of every bucket onto the free
   list and never row 0, ``insert()`` moves an entry from the free list to a chain,

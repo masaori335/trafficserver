@@ -289,7 +289,7 @@ public:
       CHECK(stripe->directory.check());
       CHECK(stripe->directory.header->dirty == 1);
 
-      // dir_clean_bucket() and freelist_pop() reach init_segment() too; neither early return is otherwise observable.
+      // _clean_bucket() and _freelist_pop() reach init_segment() too; neither early return is otherwise observable.
       // The wipe is also the only thing that can debit the entries it discards.
       corrupt_fresh_chain();
       stripe->directory.header->dirty = 0;

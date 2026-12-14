@@ -366,6 +366,9 @@ private:
   Dir        *_dir{nullptr};        ///< The first entry of the first segment, just past the header in @c _raw_dir.
 
   bool segment_offsets_valid(int s, off_t max_offset) const;
+  void _clean_bucket(Dir *b, int s, StripeSM *stripe);
+  void _freelist_clean(int s, StripeSM *stripe);
+  Dir *_freelist_pop(int s, StripeSM *stripe);
   void unlink_from_freelist(Dir *e, int s);
   /// Counted over the segment's rows: the chains are corrupt wherever this is used.
   int segment_entries_used(int s) const;
