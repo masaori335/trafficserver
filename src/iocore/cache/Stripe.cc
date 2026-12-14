@@ -24,11 +24,9 @@
 #include "P_CacheDisk.h"
 #include "P_CacheInternal.h"
 #include "StripeSM.h"
-#include "CacheShm.h"
 
 #include "tsutil/DbgCtl.h"
 
-#include "tscore/hugepages.h"
 #include "tscore/ink_assert.h"
 #include "tscore/ink_memory.h"
 
@@ -41,7 +39,6 @@ namespace
 {
 
 DbgCtl dbg_ctl_cache_init{"cache_init"};
-DbgCtl dbg_ctl_cache_free{"cache_free"};
 
 constexpr int DIRECTORY_FOOTER_SIZE{ROUND_TO_STORE_BLOCK(sizeof(StripeHeaderFooter))};
 
@@ -146,36 +143,10 @@ void
 Stripe::_init_directory(std::size_t directory_size, int header_size, int footer_size)
 {
   ink_assert(directory_size <= static_cast<std::size_t>(this->len));
-  // It's probably invalid for the directory to be this small, but at least we
-  // know we will allocate sufficient space for the data we initialize
-  // pointers to, and we can't corrupt our dir pointer by writing to the
-  // footer.
-  ink_release_assert(directory_size >= sizeof(Dir) + header_size + footer_size);
 
-  Dbg(dbg_ctl_cache_init, "Stripe %s: allocating %zu directory bytes for a %lld byte volume (%lf%%)", hash_text.get(),
-      directory_size, (long long)this->len, percent(directory_size, this->len));
-  // Try shared memory first; a successful attach bypasses the MAP_HUGETLB path below
-  // (tmpfs can't use it -- CacheShm advises THP instead).
-  this->directory.raw_dir = CacheShm::attach_or_create_stripe(hash_text.get(), directory_size);
-  if (this->directory.raw_dir != nullptr) {
-    this->directory.raw_dir_huge = false;
-  } else {
-    if (ats_hugepage_enabled()) {
-      this->directory.raw_dir = static_cast<char *>(ats_alloc_hugepage(directory_size));
-      if (this->directory.raw_dir != nullptr) {
-        this->directory.raw_dir_huge = true;
-      }
-    }
-    if (nullptr == this->directory.raw_dir) {
-      this->directory.raw_dir      = static_cast<char *>(ats_memalign(ats_pagesize(), directory_size));
-      this->directory.raw_dir_huge = false;
-    }
-  }
-  this->directory.raw_dir_size = directory_size;
-  this->directory.dir          = reinterpret_cast<Dir *>(this->directory.raw_dir + header_size);
-  this->directory.header       = reinterpret_cast<StripeHeaderFooter *>(this->directory.raw_dir);
-  std::size_t const footer_offset{directory_size - static_cast<std::size_t>(footer_size)};
-  this->directory.footer = reinterpret_cast<StripeHeaderFooter *>(this->directory.raw_dir + footer_offset);
+  this->directory.allocate(hash_text.get(), directory_size, header_size, footer_size);
+  Dbg(dbg_ctl_cache_init, "Stripe %s: allocated %zu directory bytes at %p for a %lld byte volume (%lf%%)", hash_text.get(),
+      directory_size, this->directory.get_raw_dir(), (long long)this->len, percent(directory_size, this->len));
 }
 
 // Gate the fast-restart attach: magic/version say the segment looks like a directory, but not that it is safe to follow.
@@ -311,40 +282,6 @@ Stripe::_shm_segment_membership_is_valid(int s, const Dir *seg, int64_t segment_
   }
 
   return true;
-}
-
-// coverity[exn_spec_violation] - ink_assert aborts (doesn't throw), Dbg is exception-safe
-Stripe::~Stripe()
-{
-  if (this->directory.raw_dir != nullptr) {
-    // Debug logging to track cleanup - helps correlate with crash location
-    Dbg(dbg_ctl_cache_free, "Stripe %s: freeing raw_dir=%p size=%zu huge=%s", hash_text.get() ? hash_text.get() : "(null)",
-        this->directory.raw_dir, this->directory.raw_dir_size, this->directory.raw_dir_huge ? "true" : "false");
-
-    // Validate that size is reasonable (catches corruption before free)
-    ink_assert(this->directory.raw_dir_size > 0);
-    ink_assert(this->directory.raw_dir_size < MAX_STRIPE_SIZE);
-
-    // shm-backed directories must outlive the process; never ats_free or poison them.
-    const bool is_shm = CacheShm::is_shm_pointer(this->directory.raw_dir);
-
-#ifdef DEBUG
-    if (!is_shm) {
-      // Poison memory before freeing to help detect use-after-free
-      memset(this->directory.raw_dir, 0xDE, this->directory.raw_dir_size);
-    }
-#endif
-
-    if (is_shm) {
-      CacheShm::detach_stripe(this->directory.raw_dir);
-    } else if (this->directory.raw_dir_huge) {
-      ats_free_hugepage(this->directory.raw_dir, this->directory.raw_dir_size);
-    } else {
-      ats_free(this->directory.raw_dir);
-    }
-    this->directory.raw_dir      = nullptr;
-    this->directory.raw_dir_size = 0;
-  }
 }
 
 int
@@ -513,7 +450,7 @@ void
 Stripe::_clear_init(std::uint32_t hw_sector_size)
 {
   size_t dir_len = this->dirlen();
-  memset(this->directory.raw_dir, 0, dir_len);
+  memset(this->directory.get_raw_dir(), 0, dir_len);
   this->_init_dir();
   this->directory.header->magic          = STRIPE_MAGIC;
   this->directory.header->version._major = CACHE_DB_MAJOR_VERSION;

@@ -25,10 +25,12 @@
 #include "P_CacheDir.h"
 #include "P_CacheDoc.h"
 #include "P_CacheInternal.h"
+#include "CacheShm.h"
 #include "PreservationTable.h"
 #include "Stripe.h"
 
 #include "tscore/hugepages.h"
+#include "tscore/ink_memory.h"
 #include "tscore/Random.h"
 #include "ts/ats_probe.h"
 #include "iocore/eventsystem/Tasks.h"
@@ -44,6 +46,7 @@ namespace
 DbgCtl dbg_ctl_cache_dir_sync{"dir_sync"};
 DbgCtl dbg_ctl_cache_check_dir{"cache_check_dir"};
 DbgCtl dbg_ctl_dir_clean{"dir_clean"};
+DbgCtl dbg_ctl_cache_free{"cache_free"};
 
 #ifdef DEBUG
 
@@ -170,6 +173,72 @@ dir_bucket_loop_check(const Dir *start_dir, const Dir *seg)
     }
   }
   return 1;
+}
+
+void
+Directory::allocate(const char *shm_key, std::size_t size, int header_size, int footer_size)
+{
+  ink_release_assert(this->_raw_dir == nullptr);
+  // It's probably invalid for the directory to be this small, but at least we
+  // know we will allocate sufficient space for the data we initialize
+  // pointers to, and we can't corrupt our dir pointer by writing to the
+  // footer.
+  ink_release_assert(size >= sizeof(Dir) + header_size + footer_size);
+
+  // Try shared memory first; a successful attach bypasses the MAP_HUGETLB path below
+  // (tmpfs can't use it -- CacheShm advises THP instead).
+  this->_raw_dir = CacheShm::attach_or_create_stripe(shm_key, size);
+  if (this->_raw_dir != nullptr) {
+    this->_raw_dir_huge = false;
+  } else {
+    if (ats_hugepage_enabled()) {
+      this->_raw_dir = static_cast<char *>(ats_alloc_hugepage(size));
+      if (this->_raw_dir != nullptr) {
+        this->_raw_dir_huge = true;
+      }
+    }
+    if (nullptr == this->_raw_dir) {
+      this->_raw_dir      = static_cast<char *>(ats_memalign(ats_pagesize(), size));
+      this->_raw_dir_huge = false;
+    }
+  }
+  this->_raw_dir_size = size;
+  this->_dir          = reinterpret_cast<Dir *>(this->_raw_dir + header_size);
+  this->header        = reinterpret_cast<StripeHeaderFooter *>(this->_raw_dir);
+  std::size_t const footer_offset{size - static_cast<std::size_t>(footer_size)};
+  this->footer = reinterpret_cast<StripeHeaderFooter *>(this->_raw_dir + footer_offset);
+}
+
+// coverity[exn_spec_violation] - ink_assert aborts (doesn't throw), Dbg is exception-safe
+Directory::~Directory()
+{
+  if (this->_raw_dir != nullptr) {
+    // Debug logging to track cleanup - helps correlate with crash location
+    Dbg(dbg_ctl_cache_free, "Directory: freeing raw_dir=%p size=%zu huge=%s", this->_raw_dir, this->_raw_dir_size,
+        this->_raw_dir_huge ? "true" : "false");
+
+    // Validate that size is reasonable (catches corruption before free)
+    ink_assert(this->_raw_dir_size > 0);
+    ink_assert(this->_raw_dir_size < MAX_STRIPE_SIZE);
+
+    // shm-backed directories must outlive the process; never ats_free or poison them.
+    const bool is_shm = CacheShm::is_shm_pointer(this->_raw_dir);
+
+#ifdef DEBUG
+    if (!is_shm) {
+      // Poison memory before freeing to help detect use-after-free
+      memset(this->_raw_dir, 0xDE, this->_raw_dir_size);
+    }
+#endif
+
+    if (is_shm) {
+      CacheShm::detach_stripe(this->_raw_dir);
+    } else if (this->_raw_dir_huge) {
+      ats_free_hugepage(this->_raw_dir, this->_raw_dir_size);
+    } else {
+      ats_free(this->_raw_dir);
+    }
+  }
 }
 
 int
@@ -1104,7 +1173,7 @@ Lrestart:
       stripe->directory.header->sync_serial++;
       stripe->directory.footer->sync_serial = stripe->directory.header->sync_serial;
       CHECK_DIR(d);
-      memcpy(buf, stripe->directory.raw_dir, dirlen);
+      memcpy(buf, stripe->directory.get_raw_dir(), dirlen);
       stripe->dir_sync_in_progress = true;
     }
     size_t B     = stripe->directory.header->sync_serial & 1;

@@ -105,7 +105,7 @@ public:
   {
     SET_HANDLER(&WaitingVC::handle_call);
     this->stripe = stripe;
-    this->dir    = *stripe->directory.dir;
+    this->dir    = *stripe->directory.get_entry(0);
   }
 
   void

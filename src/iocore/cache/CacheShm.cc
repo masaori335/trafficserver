@@ -201,7 +201,7 @@ std::string      g_control_name;
 // Held for the process lifetime so the OS releases it on exit. Only set on the path that owns the segment.
 ats_scoped_fd g_control_fd;
 
-// Pointers we returned, so ~Stripe can choose munmap over ats_free and unmap the right span, and so an invalidation can
+// Pointers we returned, so ~Directory can choose munmap over ats_free and unmap the right span, and so an invalidation can
 // reach the stripe's control-table entry without every caller having to carry the index.
 struct MappedStripe {
   std::size_t size;

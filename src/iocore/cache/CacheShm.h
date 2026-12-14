@@ -29,8 +29,9 @@
 
 struct Store;
 
-/// Hosts Stripe::Directory::raw_dir in POSIX shared memory so the next start can attach it instead of rebuilding from
-/// disk. Purely an optimization: anything wrong drops shm and rebuilds. See the shm-fast-restart developer guide.
+/// Hosts the stripe directory's storage (Directory::get_raw_dir()) in POSIX shared memory so the next start can attach it instead
+/// of rebuilding from disk. Purely an optimization: anything wrong drops shm and rebuilds. See the shm-fast-restart developer
+/// guide.
 class CacheShm
 {
 public:

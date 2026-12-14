@@ -156,7 +156,7 @@ StripeSM::clear_dir()
   size_t dir_len = this->dirlen();
   this->_clear_init(this->disk->hw_sector_size);
 
-  if (pwrite(this->fd, this->directory.raw_dir, dir_len, this->skip) < 0) {
+  if (pwrite(this->fd, this->directory.get_raw_dir(), dir_len, this->skip) < 0) {
     Warning("unable to clear cache directory '%s'", this->hash_text.get());
     return -1;
   }
@@ -180,7 +180,7 @@ StripeSM::init(bool clear)
 
   // shm fast restart: skip the disk read and recover_data(), which would rescan the tail and discard the entries the
   // shm copy preserved. See doc/developer-guide/cache-architecture/shm-fast-restart.en.rst.
-  if (CacheShm::mode() == CacheShm::Mode::AttachExisting && CacheShm::is_shm_pointer(this->directory.raw_dir)) {
+  if (CacheShm::mode() == CacheShm::Mode::AttachExisting && CacheShm::is_shm_pointer(this->directory.get_raw_dir())) {
     if (this->directory.header->magic == STRIPE_MAGIC && this->directory.footer->magic == STRIPE_MAGIC &&
         CACHE_DB_MAJOR_VERSION_COMPATIBLE <= this->directory.header->version._major &&
         this->directory.header->version._major <= CACHE_DB_MAJOR_VERSION && this->_shm_directory_is_valid()) {
@@ -329,7 +329,7 @@ StripeSM::clear_dir_aio()
   SET_HANDLER(&StripeSM::handle_dir_clear);
 
   io.aiocb.aio_fildes = fd;
-  io.aiocb.aio_buf    = directory.raw_dir;
+  io.aiocb.aio_buf    = directory.get_raw_dir();
   io.aiocb.aio_nbytes = dir_len;
   io.aiocb.aio_offset = skip;
   io.action           = this;
@@ -621,13 +621,13 @@ Ldone: {
   int    B         = directory.header->sync_serial & 1;
   off_t  ss        = skip + (B ? dirlen : 0);
 
-  init_info->vol_aio[0].aiocb.aio_buf    = directory.raw_dir;
+  init_info->vol_aio[0].aiocb.aio_buf    = directory.get_raw_dir();
   init_info->vol_aio[0].aiocb.aio_nbytes = footerlen;
   init_info->vol_aio[0].aiocb.aio_offset = ss;
-  init_info->vol_aio[1].aiocb.aio_buf    = directory.raw_dir + footerlen;
+  init_info->vol_aio[1].aiocb.aio_buf    = directory.get_raw_dir() + footerlen;
   init_info->vol_aio[1].aiocb.aio_nbytes = dirlen - 2 * footerlen;
   init_info->vol_aio[1].aiocb.aio_offset = ss + footerlen;
-  init_info->vol_aio[2].aiocb.aio_buf    = directory.raw_dir + dirlen - footerlen;
+  init_info->vol_aio[2].aiocb.aio_buf    = directory.get_raw_dir() + dirlen - footerlen;
   init_info->vol_aio[2].aiocb.aio_nbytes = footerlen;
   init_info->vol_aio[2].aiocb.aio_offset = ss + dirlen - footerlen;
 
@@ -696,7 +696,7 @@ StripeSM::handle_header_read(int event, void *data)
 
     io.aiocb.aio_fildes = fd;
     io.aiocb.aio_nbytes = this->dirlen();
-    io.aiocb.aio_buf    = directory.raw_dir;
+    io.aiocb.aio_buf    = directory.get_raw_dir();
     io.action           = this;
     io.thread           = AIO_CALLBACK_THREAD_ANY;
     io.then             = nullptr;
@@ -1379,14 +1379,14 @@ StripeSM::shutdown(EThread *shutdown_thread)
 
   if (DISK_BAD(this->disk)) {
     Dbg(dbg_ctl_cache_dir_sync, "Dir %s: bad disk -- invalidating shm copy for disk recovery", this->hash_text.get());
-    CacheShm::invalidate_stripe_directory(this->directory.raw_dir);
+    CacheShm::invalidate_stripe_directory(this->directory.get_raw_dir());
     return;
   }
 
   // The shm header is not final while an AIO is in flight.
-  if (CacheShm::is_shm_pointer(this->directory.raw_dir) && this->is_io_in_progress()) {
+  if (CacheShm::is_shm_pointer(this->directory.get_raw_dir()) && this->is_io_in_progress()) {
     Dbg(dbg_ctl_cache_dir_sync, "Dir %s: AIO write in flight -- invalidating shm copy, syncing dir to disk", this->hash_text.get());
-    CacheShm::invalidate_stripe_directory(this->directory.raw_dir);
+    CacheShm::invalidate_stripe_directory(this->directory.get_raw_dir());
   }
 
   size_t dirlen = this->dirlen();
@@ -1405,7 +1405,7 @@ StripeSM::shutdown(EThread *shutdown_thread)
     if (!this->flush_aggregate_write_buffer(this->fd)) {
       // Don't rely on the attach gate to reject the cursor this failure leaves.
       Error("Dir %s: aggregation buffer flush failed during shutdown; syncing the directory to disk", this->hash_text.get());
-      CacheShm::invalidate_stripe_directory(this->directory.raw_dir);
+      CacheShm::invalidate_stripe_directory(this->directory.get_raw_dir());
     }
   }
 
@@ -1421,7 +1421,7 @@ StripeSM::shutdown(EThread *shutdown_thread)
 
   size_t B     = this->directory.header->sync_serial & 1;
   off_t  start = this->skip + (B ? dirlen : 0);
-  B            = pwrite(this->fd, this->directory.raw_dir, dirlen, start);
+  B            = pwrite(this->fd, this->directory.get_raw_dir(), dirlen, start);
   ink_assert(B == dirlen);
   Dbg(dbg_ctl_cache_dir_sync, "done syncing dir for vol %s", this->hash_text.get());
 }

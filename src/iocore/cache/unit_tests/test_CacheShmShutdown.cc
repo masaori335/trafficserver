@@ -199,7 +199,7 @@ TEST_CASE("StripeSM::shutdown marks the stripe untrusted without touching the di
     auto *file{attach_tmpfile_to_stripe(stripe)};
 
     // The directory must really live in shm, or the invalidation under test is a no-op.
-    REQUIRE(CacheShm::is_shm_pointer(stripe.directory.raw_dir));
+    REQUIRE(CacheShm::is_shm_pointer(stripe.directory.get_raw_dir()));
 
     stripe.clear_dir();
     REQUIRE(stripe.directory.header->magic == STRIPE_MAGIC);
@@ -361,7 +361,7 @@ TEST_CASE("StripeSM::shutdown marks a bad disk's stripe without writing to it", 
     stripe.cache_vol = &cache_vol;
 
     auto *file{attach_tmpfile_to_stripe(stripe)};
-    REQUIRE(CacheShm::is_shm_pointer(stripe.directory.raw_dir));
+    REQUIRE(CacheShm::is_shm_pointer(stripe.directory.get_raw_dir()));
 
     disk.hw_sector_size = 512;
     stripe.clear_dir();
@@ -418,7 +418,7 @@ TEST_CASE("A small stripe's directory validates with in-use entries", "[cache][s
     REQUIRE(stripe.shm_directory_is_valid());
 
     // Flagged the way a real first fragment is.
-    Dir *e = stripe.directory.dir;
+    Dir *e = stripe.directory.get_entry(0);
     dir_set_offset(e, 1);
     dir_set_head(e, 1);
     dir_set_tag(e, 0xfff);
@@ -454,7 +454,7 @@ TEST_CASE("A directory entry starting past the stripe fails the attach gate", "[
 
     // The last entry that still *starts* inside the stripe has to pass: its extent may legitimately overhang the end,
     // which is exactly what handleRead's truncation is for, so bounding the extent would reject healthy directories.
-    Dir *e = stripe.directory.dir;
+    Dir *e = stripe.directory.get_entry(0);
     dir_set_offset(e, stripe.offset_to_vol_offset(stripe.skip + stripe.len) - 1);
     dir_set_head(e, 1);
     REQUIRE(stripe.vol_offset(e) < stripe.skip + stripe.len);
@@ -647,7 +647,7 @@ TEST_CASE("StripeSM::shutdown syncs the directory when the agg flush fails", "[c
     stripe.cache_vol = &cache_vol;
 
     auto *file{attach_tmpfile_to_stripe(stripe)};
-    REQUIRE(CacheShm::is_shm_pointer(stripe.directory.raw_dir));
+    REQUIRE(CacheShm::is_shm_pointer(stripe.directory.get_raw_dir()));
 
     disk.hw_sector_size = 512;
     stripe.clear_dir();
@@ -705,7 +705,7 @@ count_unflushed_entries(const Stripe &stripe)
 {
   int count = 0;
   for (int i = 0; i < stripe.directory.entries(); i++) {
-    const Dir *e = &stripe.directory.dir[i];
+    const Dir *e = stripe.directory.get_entry(i);
     if (!dir_is_empty(e) && dir_phase(e) == stripe.directory.header->phase &&
         stripe.vol_offset(e) >= stripe.directory.header->write_pos) {
       ++count;
@@ -740,7 +740,7 @@ TEST_CASE("An entry inserted after the shutdown snapshot does not survive the ne
     GateStripe stripe{&disk, 10, 0};
     stripe.cache_vol = &cache_vol;
     attach_tmpfile_to_stripe(stripe);
-    REQUIRE(CacheShm::is_shm_pointer(stripe.directory.raw_dir));
+    REQUIRE(CacheShm::is_shm_pointer(stripe.directory.get_raw_dir()));
 
     // Step 1. shutdown
     stripe.clear_dir();
@@ -802,7 +802,7 @@ TEST_CASE("An entry inserted after the shutdown snapshot does not survive the ne
   {
     GateStripe stripe{&disk, 10, 0};
     stripe.cache_vol = &cache_vol;
-    REQUIRE(CacheShm::is_shm_pointer(stripe.directory.raw_dir));
+    REQUIRE(CacheShm::is_shm_pointer(stripe.directory.get_raw_dir()));
     REQUIRE(stripe.directory.header->magic == STRIPE_MAGIC);
     REQUIRE(stripe.directory.header->write_pos == snapshot_write_pos);
     REQUIRE(stripe.shm_directory_is_valid());

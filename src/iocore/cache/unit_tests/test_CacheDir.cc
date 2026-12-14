@@ -43,6 +43,7 @@ static_assert(std::is_same_v<decltype(dir_from_offset(0, std::declval<const Dir 
 static_assert(std::is_same_v<decltype(next_dir(std::declval<const Dir *>(), std::declval<const Dir *>())), const Dir *>);
 static_assert(std::is_same_v<decltype(dir_bucket(0, std::declval<const Dir *>())), const Dir *>);
 static_assert(std::is_same_v<decltype(dir_bucket_row(std::declval<const Dir *>(), 0)), const Dir *>);
+static_assert(std::is_same_v<decltype(std::declval<const Directory &>().get_raw_dir()), const char *>);
 static_assert(std::is_same_v<decltype(std::declval<const Directory &>().get_segment(0)), const Dir *>);
 static_assert(std::is_same_v<decltype(std::declval<const Directory &>().get_entry(0)), const Dir *>);
 
@@ -51,6 +52,7 @@ static_assert(std::is_same_v<decltype(dir_from_offset(0, std::declval<Dir *>()))
 static_assert(std::is_same_v<decltype(next_dir(std::declval<Dir *>(), std::declval<Dir *>())), Dir *>);
 static_assert(std::is_same_v<decltype(dir_bucket(0, std::declval<Dir *>())), Dir *>);
 static_assert(std::is_same_v<decltype(dir_bucket_row(std::declval<Dir *>(), 0)), Dir *>);
+static_assert(std::is_same_v<decltype(std::declval<Directory &>().get_raw_dir()), char *>);
 static_assert(std::is_same_v<decltype(std::declval<Directory &>().get_segment(0)), Dir *>);
 static_assert(std::is_same_v<decltype(std::declval<Directory &>().get_entry(0)), Dir *>);
 
@@ -65,6 +67,10 @@ static_assert(std::is_same_v<decltype(std::declval<Directory &>().bucket_loop_fi
 // dir_lookaside_insert() copies the evacuation block and the new entry into a block of its own.
 static_assert(std::is_same_v<
               decltype(dir_lookaside_insert(std::declval<const EvacuationBlock *>(), nullptr, std::declval<const Dir *>())), int>);
+
+// Directory frees its storage, so a copy would free it twice.
+static_assert(!std::is_copy_constructible_v<Directory>);
+static_assert(!std::is_copy_assignable_v<Directory>);
 
 DbgCtl dbg_ctl_cache_dir_test{"cache_dir_test"};
 

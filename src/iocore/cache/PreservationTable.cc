@@ -176,12 +176,12 @@ PreservationTable::scan_for_pinned_documents(Stripe const *stripe)
     int before_end_of_vol = pe < vol_end_offset;
     DDbg(dbg_ctl_cache_evac, "scan %d %d", ps, pe);
     for (int i = 0; i < stripe->directory.entries(); i++) {
+      Dir const *e = stripe->directory.get_entry(i);
       // is it a valid pinned object?
-      if (!dir_is_empty(&stripe->directory.dir[i]) && dir_pinned(&stripe->directory.dir[i]) &&
-          dir_head(&stripe->directory.dir[i])) {
+      if (!dir_is_empty(e) && dir_pinned(e) && dir_head(e)) {
         // select objects only within this PIN_SCAN region
-        int o = dir_offset(&stripe->directory.dir[i]);
-        if (dir_phase(&stripe->directory.dir[i]) == stripe->directory.header->phase) {
+        int o = dir_offset(e);
+        if (dir_phase(e) == stripe->directory.header->phase) {
           if (before_end_of_vol || o >= (pe - vol_end_offset)) {
             continue;
           }
@@ -190,7 +190,7 @@ PreservationTable::scan_for_pinned_documents(Stripe const *stripe)
             continue;
           }
         }
-        force_evacuate_head(&stripe->directory.dir[i], 1);
+        force_evacuate_head(e, 1);
       }
     }
   }

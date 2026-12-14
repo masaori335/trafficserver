@@ -32,6 +32,7 @@
 
 #include <ts/ats_probe.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <ctime>
 #include <utility>
@@ -284,14 +285,27 @@ struct StripeHeaderFooter {
 class Directory
 {
 public:
-  char               *raw_dir{nullptr};
-  Dir                *dir{};
+  Directory() = default;
+  ~Directory();
+  Directory(const Directory &)            = delete;
+  Directory &operator=(const Directory &) = delete;
+
   StripeHeaderFooter *header{};
   StripeHeaderFooter *footer{};
   int                 segments{};
   off_t               buckets{};
-  size_t              raw_dir_size{0};     // size of raw_dir allocation (for freeing hugepages)
-  bool                raw_dir_huge{false}; // true if raw_dir was allocated with hugepages
+
+  /** Backs the directory with @a size bytes, laid out as the header, the entries from offset @a header_size on, and
+   * the footer in the last @a footer_size bytes. Called at most once.
+   *
+   * The bytes come from the shared memory segment named @a shm_key when one can be attached, so a restart can reuse the
+   * previous process's directory; otherwise from private memory.
+   */
+  void allocate(const char *shm_key, std::size_t size, int header_size, int footer_size);
+
+  /// The directory as laid out on disk, header through footer: the I/O buffer, and the address CacheShm tracks it by.
+  const char *get_raw_dir() const;
+  char       *get_raw_dir();
 
   /* Total number of dir entries.
    */
@@ -346,6 +360,11 @@ public:
   int clear_corrupt_segments(off_t max_offset);
 
 private:
+  char       *_raw_dir{nullptr};
+  std::size_t _raw_dir_size{0};
+  bool        _raw_dir_huge{false}; ///< Whether @c _raw_dir came from the hugepage allocator, which frees differently.
+  Dir        *_dir{nullptr};        ///< The first entry of the first segment, just past the header in @c _raw_dir.
+
   bool segment_offsets_valid(int s, off_t max_offset) const;
   void unlink_from_freelist(Dir *e, int s);
   /// Counted over the segment's rows: the chains are corrupt wherever this is used.
@@ -461,10 +480,22 @@ Directory::entries() const
   return this->buckets * DIR_DEPTH * this->segments;
 }
 
+inline const char *
+Directory::get_raw_dir() const
+{
+  return this->_raw_dir;
+}
+
+inline char *
+Directory::get_raw_dir()
+{
+  return this->_raw_dir;
+}
+
 inline const Dir *
 Directory::get_segment(int s) const
 {
-  return reinterpret_cast<const Dir *>((reinterpret_cast<const char *>(this->dir)) + (s * this->buckets) * DIR_DEPTH * SIZEOF_DIR);
+  return reinterpret_cast<const Dir *>((reinterpret_cast<const char *>(this->_dir)) + (s * this->buckets) * DIR_DEPTH * SIZEOF_DIR);
 }
 
 inline Dir *
@@ -476,7 +507,7 @@ Directory::get_segment(int s)
 inline const Dir *
 Directory::get_entry(int64_t i) const
 {
-  return dir_in_seg(static_cast<const Dir *>(this->dir), i);
+  return dir_in_seg(static_cast<const Dir *>(this->_dir), i);
 }
 
 inline Dir *
