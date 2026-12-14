@@ -326,7 +326,7 @@ Directory::segment_entries_used(int s) const
 void
 Directory::init_segment(int s, Stripe *stripe)
 {
-  // These entries stop existing here rather than through delete_entry(), so nothing else will ever debit them.
+  // These entries stop existing here rather than through _delete_entry(), so nothing else will ever debit them.
   if (stripe != nullptr) {
     if (int used = this->segment_entries_used(s); used > 0) {
       ts::Metrics::Gauge::decrement(cache_rsb.direntries_used, used);
@@ -335,13 +335,13 @@ Directory::init_segment(int s, Stripe *stripe)
   }
 
   this->_writable_header()->freelist[s] = 0;
-  Dir *seg                              = this->get_segment(s);
+  Dir *seg                              = this->_writable_segment(s);
   int  l, b;
   memset(static_cast<void *>(seg), 0, SIZEOF_DIR * DIR_DEPTH * this->buckets);
   for (l = 1; l < DIR_DEPTH; l++) {
     for (b = 0; b < this->buckets; b++) {
       Dir *bucket = dir_bucket(b, seg);
-      this->free_entry(dir_bucket_row(bucket, l), s);
+      this->_free_entry(dir_bucket_row(bucket, l), s);
     }
   }
   // Callers can return straight after the wipe, and CacheSync skips a directory that is not dirty.
@@ -489,7 +489,7 @@ void
 Directory::_clean_bucket(Dir *b, int s, StripeSM *stripe)
 {
   Dir *e = b, *p = nullptr;
-  Dir *seg        = this->get_segment(s);
+  Dir *seg        = this->_writable_segment(s);
   int  loop_count = 0;
   do {
     // Past the longest legitimate chain, so the chain is corrupt.
@@ -508,7 +508,7 @@ Directory::_clean_bucket(Dir *b, int s, StripeSM *stripe)
       }
       // Match cache_dir_remove arguments
       ATS_PROBE7(cache_dir_remove_clean_bucket, stripe->fd, s, dir_to_offset(e, seg), dir_offset(e), dir_approx_size(e), 0, 0);
-      e = this->delete_entry(e, p, s);
+      e = this->_delete_entry(e, p, s);
       continue;
     }
     p = e;
@@ -519,7 +519,7 @@ Directory::_clean_bucket(Dir *b, int s, StripeSM *stripe)
 void
 Directory::clean_segment(int s, StripeSM *stripe)
 {
-  Dir *seg = this->get_segment(s);
+  Dir *seg = this->_writable_segment(s);
   for (int64_t i = 0; i < this->buckets; i++) {
     this->_clean_bucket(dir_bucket(i, seg), s, stripe);
     ink_assert(!dir_next(dir_bucket(i, seg)) || dir_offset(dir_bucket(i, seg)));
@@ -542,7 +542,7 @@ void
 Directory::clear_range(off_t start, off_t end, StripeSM *stripe)
 {
   for (off_t i = 0; i < this->entries(); i++) {
-    Dir *e = this->get_entry(i);
+    Dir *e = this->_writable_entry(i);
     if (dir_offset(e) >= static_cast<int64_t>(start) && dir_offset(e) < static_cast<int64_t>(end)) {
       dir_set_offset(e, 0);
     }
@@ -559,7 +559,7 @@ Directory::_freelist_clean(int s, StripeSM *stripe)
   }
   Warning("cache directory overflow on '%s' segment %d, purging...", stripe->disk->path, s);
   int  n   = 0;
-  Dir *seg = this->get_segment(s);
+  Dir *seg = this->_writable_segment(s);
   for (int bi = 0; bi < this->buckets; bi++) {
     Dir *b = dir_bucket(bi, seg);
     for (int l = 0; l < DIR_DEPTH; l++) {
@@ -577,7 +577,7 @@ Directory::_freelist_clean(int s, StripeSM *stripe)
 Dir *
 Directory::_freelist_pop(int s, StripeSM *stripe)
 {
-  Dir *seg = this->get_segment(s);
+  Dir *seg = this->_writable_segment(s);
   Dir *e   = dir_from_offset(this->get_header()->freelist[s], seg);
   if (!e) {
     this->_freelist_clean(s, stripe);
@@ -597,9 +597,9 @@ Directory::_freelist_pop(int s, StripeSM *stripe)
 }
 
 void
-Directory::free_entry(Dir *e, int s)
+Directory::_free_entry(Dir *e, int s)
 {
-  Dir         *seg = this->get_segment(s);
+  Dir         *seg = this->_writable_segment(s);
   unsigned int fo  = this->get_header()->freelist[s];
   unsigned int eo  = dir_to_offset(e, seg);
   dir_set_next(e, fo);
@@ -685,7 +685,7 @@ Directory::insert(const CacheKey *key, StripeSM *stripe, const Dir *to_part)
   int s  = key->slice32(0) % this->segments, l;
   int bi = key->slice32(1) % this->buckets;
   ink_assert(dir_approx_size(to_part) <= MAX_FRAG_SIZE + sizeof(Doc));
-  Dir *seg = this->get_segment(s);
+  Dir *seg = this->_writable_segment(s);
   Dir *e   = nullptr;
   Dir *b   = dir_bucket(bi, seg);
 #if defined(DEBUG) && defined(DO_CHECK_DIR_FAST)
@@ -762,7 +762,7 @@ Directory::overwrite(const CacheKey *key, StripeSM *stripe, const Dir *dir, cons
   ink_assert(stripe->mutex->thread_holding == this_ethread());
   int          s   = key->slice32(0) % this->segments, l;
   int          bi  = key->slice32(1) % this->buckets;
-  Dir         *seg = this->get_segment(s);
+  Dir         *seg = this->_writable_segment(s);
   Dir         *e   = nullptr;
   Dir         *b   = dir_bucket(bi, seg);
   unsigned int t   = DIR_MASK_TAG(key->slice32(2));
@@ -848,7 +848,7 @@ Directory::remove(const CacheKey *key, StripeSM *stripe, const Dir *del)
   ink_assert(stripe->mutex->thread_holding == this_ethread());
   int  s   = key->slice32(0) % this->segments;
   int  b   = key->slice32(1) % this->buckets;
-  Dir *seg = this->get_segment(s);
+  Dir *seg = this->_writable_segment(s);
   Dir *e = nullptr, *p = nullptr;
   CHECK_DIR(vol);
 
@@ -868,7 +868,7 @@ Directory::remove(const CacheKey *key, StripeSM *stripe, const Dir *del)
         ts::Metrics::Gauge::decrement(stripe->cache_vol->vol_rsb.direntries_used);
         ATS_PROBE7(cache_dir_remove, stripe->fd, s, dir_to_offset(e, seg), offset, dir_approx_size(e), key->slice64(0),
                    key->slice64(1));
-        this->delete_entry(e, p, s);
+        this->_delete_entry(e, p, s);
         CHECK_DIR(d);
         return 1;
       }
@@ -1196,7 +1196,7 @@ Lrestart:
       /* Don't sync the directory to disk if its not dirty. Syncing the
          clean directory to disk is also the cause of INKqa07151. Increasing
          the serial number causes the cache to recover more data than necessary.
-         The dirty bit is set in Directory::insert, Directory::overwrite, Directory::delete_entry and
+         The dirty bit is set in Directory::insert, Directory::overwrite, Directory::_delete_entry and
          Directory::init_segment
        */
       if (!stripe->directory.get_header()->dirty) {

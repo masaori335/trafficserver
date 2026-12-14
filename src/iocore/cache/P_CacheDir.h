@@ -334,12 +334,10 @@ public:
   /* Returns the first dir in segment @a s.
    */
   const Dir *get_segment(int s) const;
-  Dir       *get_segment(int s);
 
   /* Returns entry @a i, counting across all segments.
    */
   const Dir *get_entry(int64_t i) const;
-  Dir       *get_entry(int64_t i);
 
   /* Longest chain a bucket can legitimately hold.
    *
@@ -349,12 +347,11 @@ public:
    */
   int max_bucket_depth() const;
 
-  int  probe(const CacheKey *, const StripeSM *, Dir *, const Dir **) const;
-  int  insert(const CacheKey *key, StripeSM *stripe, const Dir *to_part);
-  int  overwrite(const CacheKey *key, StripeSM *stripe, const Dir *to_part, const Dir *overwrite, bool must_overwrite = true);
-  int  remove(const CacheKey *key, StripeSM *stripe, const Dir *del);
-  void free_entry(Dir *e, int s);
-  int  check() const;
+  int probe(const CacheKey *, const StripeSM *, Dir *, const Dir **) const;
+  int insert(const CacheKey *key, StripeSM *stripe, const Dir *to_part);
+  int overwrite(const CacheKey *key, StripeSM *stripe, const Dir *to_part, const Dir *overwrite, bool must_overwrite = true);
+  int remove(const CacheKey *key, StripeSM *stripe, const Dir *del);
+  int check() const;
   /// check() for one segment, so a caller already walking segments need not stream the whole directory a second time.
   int      check_segment(int s) const;
   void     cleanup(StripeSM *stripe);
@@ -366,7 +363,6 @@ public:
   /// @a stripe owns the used-entry gauges to debit; null when the caller is itself counting for them.
   void init_segment(int s, Stripe *stripe);
   int  bucket_loop_fix(const Dir *start_dir, int s, Stripe *stripe);
-  Dir *delete_entry(Dir *e, Dir *p, int s);
 
   /* Whether every non-head row of segment @a s is on at most one list, a bucket chain or the free list, with no list
    * looping, leaving the segment or linking to a head row.
@@ -387,16 +383,20 @@ private:
   StripeHeaderFooter *_header{nullptr};
   StripeHeaderFooter *_footer{nullptr};
 
-  // Named apart from get_header()/get_footer(): a private overload would win overload resolution for every non-const
+  // Named apart from the get_ accessors: a private overload would win overload resolution for every non-const
   // caller, readers included, and then fail the access check.
   StripeHeaderFooter *_writable_header();
   StripeHeaderFooter *_writable_footer();
+  Dir                *_writable_segment(int s);
+  Dir                *_writable_entry(int64_t i);
 
   /// Lets the unit tests set up states that no member produces; see unit_tests/DirectoryTestAccess.h.
   friend struct DirectoryTestAccess;
 
   bool segment_offsets_valid(int s, off_t max_offset) const;
   void _clean_bucket(Dir *b, int s, StripeSM *stripe);
+  void _free_entry(Dir *e, int s);
+  Dir *_delete_entry(Dir *e, Dir *p, int s);
   void _freelist_clean(int s, StripeSM *stripe);
   Dir *_freelist_pop(int s, StripeSM *stripe);
   void unlink_from_freelist(Dir *e, int s);
@@ -556,7 +556,7 @@ Directory::get_segment(int s) const
 }
 
 inline Dir *
-Directory::get_segment(int s)
+Directory::_writable_segment(int s)
 {
   return const_cast<Dir *>(std::as_const(*this).get_segment(s));
 }
@@ -568,7 +568,7 @@ Directory::get_entry(int64_t i) const
 }
 
 inline Dir *
-Directory::get_entry(int64_t i)
+Directory::_writable_entry(int64_t i)
 {
   return const_cast<Dir *>(std::as_const(*this).get_entry(i));
 }
@@ -582,7 +582,7 @@ Directory::max_bucket_depth() const
 inline void
 Directory::unlink_from_freelist(Dir *e, int s)
 {
-  Dir *seg = this->get_segment(s);
+  Dir *seg = this->_writable_segment(s);
   Dir *p   = dir_from_offset(dir_prev(e), seg);
   if (p) {
     dir_set_next(p, dir_next(e));
@@ -596,9 +596,9 @@ Directory::unlink_from_freelist(Dir *e, int s)
 }
 
 inline Dir *
-Directory::delete_entry(Dir *e, Dir *p, int s)
+Directory::_delete_entry(Dir *e, Dir *p, int s)
 {
-  Dir *seg                        = this->get_segment(s);
+  Dir *seg                        = this->_writable_segment(s);
   int  no                         = dir_next(e);
   this->_writable_header()->dirty = 1;
   if (p) {
@@ -618,7 +618,7 @@ Directory::delete_entry(Dir *e, Dir *p, int s)
       // - because the head entry can't be moved.
       ATS_PROBE3(cache_dir_shuffle, s, dir_to_offset(e, seg), dir_to_offset(n, seg));
       dir_assign(e, n);
-      this->delete_entry(n, e, s);
+      this->_delete_entry(n, e, s);
       return e;
     } else {
       dir_clear(e);

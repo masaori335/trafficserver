@@ -419,7 +419,7 @@ TEST_CASE("A small stripe's directory validates with in-use entries", "[cache][s
     REQUIRE(stripe.shm_directory_is_valid());
 
     // Flagged the way a real first fragment is.
-    Dir *e = stripe.directory.get_entry(0);
+    Dir *e = DirectoryTestAccess::entry(stripe.directory, 0);
     dir_set_offset(e, 1);
     dir_set_head(e, 1);
     dir_set_tag(e, 0xfff);
@@ -455,7 +455,7 @@ TEST_CASE("A directory entry starting past the stripe fails the attach gate", "[
 
     // The last entry that still *starts* inside the stripe has to pass: its extent may legitimately overhang the end,
     // which is exactly what handleRead's truncation is for, so bounding the extent would reject healthy directories.
-    Dir *e = stripe.directory.get_entry(0);
+    Dir *e = DirectoryTestAccess::entry(stripe.directory, 0);
     dir_set_offset(e, stripe.offset_to_vol_offset(stripe.skip + stripe.len) - 1);
     dir_set_head(e, 1);
     REQUIRE(stripe.vol_offset(e) < stripe.skip + stripe.len);
@@ -492,7 +492,7 @@ TEST_CASE("A cyclic segment free list fails the attach gate", "[cache][shm]")
     stripe.clear_dir();
     REQUIRE(stripe.shm_directory_is_valid());
 
-    Dir           *seg  = stripe.directory.get_segment(0);
+    Dir           *seg  = DirectoryTestAccess::segment(stripe.directory, 0);
     const uint16_t head = stripe.directory.get_header()->freelist[0];
     Dir           *next = dir_in_seg(seg, dir_next(dir_in_seg(seg, head)));
     REQUIRE(dir_next(dir_in_seg(seg, head)) != 0);
@@ -529,7 +529,7 @@ TEST_CASE("An entry unlinked from the free list but never filled fails the attac
     stripe.clear_dir();
     REQUIRE(stripe.shm_directory_is_valid());
 
-    Dir           *seg  = stripe.directory.get_segment(0);
+    Dir           *seg  = DirectoryTestAccess::segment(stripe.directory, 0);
     const uint16_t head = stripe.directory.get_header()->freelist[0];
     Dir           *torn = dir_in_seg(seg, dir_next(dir_in_seg(seg, head)));
     REQUIRE(dir_next(dir_in_seg(seg, head)) != 0);
@@ -572,7 +572,7 @@ TEST_CASE("An empty entry linked into a bucket chain fails the attach gate", "[c
     stripe.clear_dir();
     REQUIRE(stripe.shm_directory_is_valid());
 
-    Dir *seg  = stripe.directory.get_segment(0);
+    Dir *seg  = DirectoryTestAccess::segment(stripe.directory, 0);
     Dir *root = dir_in_seg(seg, 0);
     dir_set_offset(root, 1);
     dir_set_head(root, 1);

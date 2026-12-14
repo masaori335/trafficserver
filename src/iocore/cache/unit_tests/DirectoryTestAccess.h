@@ -25,11 +25,23 @@
 
 #include "../P_CacheDir.h"
 
-/// Lets a test put a directory into states no Directory member produces, such as a cursor anywhere.
+/// Lets a test put a directory into states no Directory member produces, such as a cursor anywhere or a corrupt chain.
 struct DirectoryTestAccess {
   static StripeHeaderFooter *
   header(Directory &directory)
   {
     return directory._writable_header();
+  }
+
+  static Dir *
+  segment(Directory &directory, int s)
+  {
+    return directory._writable_segment(s);
+  }
+
+  static Dir *
+  entry(Directory &directory, int64_t i)
+  {
+    return directory._writable_entry(i);
   }
 };

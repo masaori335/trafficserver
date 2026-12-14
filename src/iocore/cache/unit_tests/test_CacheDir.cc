@@ -56,8 +56,8 @@ static_assert(std::is_same_v<decltype(next_dir(std::declval<Dir *>(), std::declv
 static_assert(std::is_same_v<decltype(dir_bucket(0, std::declval<Dir *>())), Dir *>);
 static_assert(std::is_same_v<decltype(dir_bucket_row(std::declval<Dir *>(), 0)), Dir *>);
 static_assert(std::is_same_v<decltype(std::declval<Directory &>().get_raw_dir()), char *>);
-static_assert(std::is_same_v<decltype(std::declval<Directory &>().get_segment(0)), Dir *>);
-static_assert(std::is_same_v<decltype(std::declval<Directory &>().get_entry(0)), Dir *>);
+static_assert(std::is_same_v<decltype(std::declval<Directory &>().get_segment(0)), const Dir *>);
+static_assert(std::is_same_v<decltype(std::declval<Directory &>().get_entry(0)), const Dir *>);
 static_assert(std::is_same_v<decltype(std::declval<Directory &>().get_header()), const StripeHeaderFooter *>);
 static_assert(std::is_same_v<decltype(std::declval<Directory &>().get_footer()), const StripeHeaderFooter *>);
 
@@ -104,7 +104,7 @@ dir_corrupt_bucket(Dir *b, int s, StripeSM *stripe)
   ink_release_assert(length >= 2);
   int  l   = 1 + static_cast<int>((length - 1) * ts::Random::drandom());
   Dir *e   = b;
-  Dir *seg = stripe->directory.get_segment(s);
+  Dir *seg = DirectoryTestAccess::segment(stripe->directory, s);
   for (int i = 0; i < l; i++) {
     ink_release_assert(e);
     e = next_dir(e, seg);
@@ -149,7 +149,7 @@ public:
     rand_CacheKey(&key);
 
     int  s   = key.slice32(0) % stripe->directory.segments, i, j;
-    Dir *seg = stripe->directory.get_segment(s);
+    Dir *seg = DirectoryTestAccess::segment(stripe->directory, s);
 
     // test insert
     int inserted = 0;
@@ -213,8 +213,8 @@ public:
 
     // Counted over the segment's rows: the chains are corrupt wherever this is used.
     auto count_segment_entries = [&](int seg_index) {
-      Dir *seg_dir = stripe->directory.get_segment(seg_index);
-      int  used    = 0;
+      const Dir *seg_dir = stripe->directory.get_segment(seg_index);
+      int        used    = 0;
       for (int b = 0; b < stripe->directory.buckets; b++) {
         for (int l = 0; l < DIR_DEPTH; l++) {
           if (dir_offset(dir_bucket_row(dir_bucket(b, seg_dir), l))) {
@@ -230,7 +230,7 @@ public:
       for (int i = 0; i < 5; i++) {
         stripe->directory.insert(&key, stripe, &dir1);
       }
-      dir_corrupt_bucket(dir_bucket(b1, stripe->directory.get_segment(s1)), s1, stripe);
+      dir_corrupt_bucket(dir_bucket(b1, DirectoryTestAccess::segment(stripe->directory, s1)), s1, stripe);
     };
 
     Dbg(dbg_ctl_cache_dir_test, "corrupt_bucket test");
@@ -339,7 +339,7 @@ public:
     stripe->clear_dir();
     DirectoryTestAccess::header(stripe->directory)->agg_pos = DirectoryTestAccess::header(stripe->directory)->write_pos += 1024;
     {
-      Dir *seg_dir   = stripe->directory.get_segment(0);
+      Dir *seg_dir   = DirectoryTestAccess::segment(stripe->directory, 0);
       auto link_next = [&](int64_t index, int64_t next_index) {
         Dir *e = dir_in_seg(seg_dir, index);
         dir_clear(e);
@@ -376,7 +376,7 @@ public:
       REQUIRE(!stripe->dir_valid(&dir1));
       REQUIRE(stripe->directory.insert(&key, stripe, &dir1));
 
-      Dir *bucket = dir_bucket(b1, stripe->directory.get_segment(s1));
+      const Dir *bucket = dir_bucket(b1, stripe->directory.get_segment(s1));
       REQUIRE(dir_offset(bucket) == 1);
 
       Dir        probed;
@@ -412,7 +412,7 @@ public:
       REQUIRE(stripe->dir_valid(&live));
       REQUIRE(stripe->directory.insert(&key, stripe, &live));
 
-      Dir *bucket = dir_bucket(b1, stripe->directory.get_segment(s1));
+      const Dir *bucket = dir_bucket(b1, stripe->directory.get_segment(s1));
       REQUIRE(dir_offset(bucket) == 1);
 
       Dir        probed;
@@ -463,7 +463,7 @@ public:
 
       insert_stale_then_live();
       CHECK(stripe->directory.remove(&key, stripe, &live) == 1);
-      Dir *bucket = dir_bucket(b1, stripe->directory.get_segment(s1));
+      const Dir *bucket = dir_bucket(b1, stripe->directory.get_segment(s1));
       CHECK(dir_phase(bucket) == dir_phase(&stale));
       CHECK(stripe->directory.probe(&key, stripe, &probed, &collision) == 0);
 
@@ -489,7 +489,7 @@ public:
       DirectoryTestAccess::header(stripe->directory)->agg_pos = DirectoryTestAccess::header(stripe->directory)->write_pos += 1024;
 
       int  s       = 0;
-      Dir *seg_dir = stripe->directory.get_segment(s);
+      Dir *seg_dir = DirectoryTestAccess::segment(stripe->directory, s);
 
       auto free_entry_at = [&](int hops) {
         Dir *e = dir_from_offset(stripe->directory.get_header()->freelist[s], seg_dir);
@@ -533,7 +533,7 @@ public:
       int         s          = 0;
       const off_t data_end   = stripe->skip + stripe->len;
       const off_t max_offset = stripe->offset_to_vol_offset(data_end - 1);
-      Dir        *head       = dir_bucket(3, stripe->directory.get_segment(s));
+      Dir        *head       = dir_bucket(3, DirectoryTestAccess::segment(stripe->directory, s));
 
       dir_clear(head);
       dir_set_offset(head, max_offset);

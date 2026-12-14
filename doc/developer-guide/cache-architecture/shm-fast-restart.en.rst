@@ -456,7 +456,7 @@ attach:
   twice. The invariant being proved is the one the live code maintains --
   ``init_segment()`` frees rows 1..``DIR_DEPTH``-1 of every bucket onto the free
   list and never row 0, ``insert()`` moves an entry from the free list to a chain,
-  and ``delete_entry()`` moves it back -- so a clean segment always satisfies it,
+  and ``_delete_entry()`` moves it back -- so a clean segment always satisfies it,
   and the cost is one ``segment_entries``-bit bitmap on a walk that was already
   linear in the segment;
 * ``Directory::check_segment()`` passes for the segment: bucket chain lengths, no
