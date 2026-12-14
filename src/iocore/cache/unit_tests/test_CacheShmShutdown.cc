@@ -535,7 +535,7 @@ TEST_CASE("An entry unlinked from the free list but never filled fails the attac
     REQUIRE(dir_next(dir_in_seg(seg, head)) != 0);
     REQUIRE(dir_next(torn) != 0);
 
-    // Exactly what Directory::unlink_from_freelist() does, leaving torn's own links untouched and its offset still 0.
+    // Exactly what Directory::_unlink_from_freelist() does, leaving torn's own links untouched and its offset still 0.
     dir_set_next(dir_in_seg(seg, dir_prev(torn)), dir_next(torn));
     dir_set_prev(dir_in_seg(seg, dir_next(torn)), dir_prev(torn));
 

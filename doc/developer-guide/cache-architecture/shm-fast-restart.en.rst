@@ -436,7 +436,7 @@ attach:
 
   Reachability alone is not enough, because the state that matters is the one no
   walk visits. ``Directory::insert()`` takes an empty row off the free list with
-  ``unlink_from_freelist()`` and only fills it several statements later; torn in
+  ``_unlink_from_freelist()`` and only fills it several statements later; torn in
   between, the row is empty, off the free list, not yet in any bucket chain, and
   still holding the free-list ``prev``/``next`` it had. Every per-entry check above
   passes, the remaining free list is self-consistent, and ``check_segment()`` walks

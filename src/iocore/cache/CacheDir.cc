@@ -306,7 +306,7 @@ Directory::mark_clean()
 }
 
 int
-Directory::segment_entries_used(int s) const
+Directory::_segment_entries_used(int s) const
 {
   const Dir *seg  = this->get_segment(s);
   int        used = 0;
@@ -328,7 +328,7 @@ Directory::init_segment(int s, Stripe *stripe)
 {
   // These entries stop existing here rather than through _delete_entry(), so nothing else will ever debit them.
   if (stripe != nullptr) {
-    if (int used = this->segment_entries_used(s); used > 0) {
+    if (int used = this->_segment_entries_used(s); used > 0) {
       ts::Metrics::Gauge::decrement(cache_rsb.direntries_used, used);
       ts::Metrics::Gauge::decrement(stripe->cache_vol->vol_rsb.direntries_used, used);
     }
@@ -455,7 +455,7 @@ Directory::segment_links_valid(int s) const
 }
 
 bool
-Directory::segment_offsets_valid(int s, off_t max_offset) const
+Directory::_segment_offsets_valid(int s, off_t max_offset) const
 {
   const Dir *seg     = this->get_segment(s);
   int64_t    entries = this->buckets * DIR_DEPTH;
@@ -476,7 +476,7 @@ Directory::clear_corrupt_segments(off_t max_offset)
 {
   int cleared = 0;
   for (int s = 0; s < this->segments; s++) {
-    if (!this->segment_links_valid(s) || !this->segment_offsets_valid(s, max_offset)) {
+    if (!this->segment_links_valid(s) || !this->_segment_offsets_valid(s, max_offset)) {
       Dbg(dbg_ctl_cache_check_dir, "segment %d has corrupt links or offsets, clearing", s);
       this->init_segment(s, nullptr);
       cleared++;
@@ -707,7 +707,7 @@ Lagain:
   for (l = 1; l < DIR_DEPTH; l++) {
     e = dir_bucket_row(b, l);
     if (dir_is_empty(e)) {
-      this->unlink_from_freelist(e, s);
+      this->_unlink_from_freelist(e, s);
       goto Llink;
     }
   }
@@ -806,7 +806,7 @@ Lagain:
   for (l = 1; l < DIR_DEPTH; l++) {
     e = dir_bucket_row(b, l);
     if (dir_is_empty(e)) {
-      this->unlink_from_freelist(e, s);
+      this->_unlink_from_freelist(e, s);
       goto Llink;
     }
   }

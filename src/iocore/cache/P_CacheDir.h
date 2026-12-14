@@ -393,15 +393,15 @@ private:
   /// Lets the unit tests set up states that no member produces; see unit_tests/DirectoryTestAccess.h.
   friend struct DirectoryTestAccess;
 
-  bool segment_offsets_valid(int s, off_t max_offset) const;
+  bool _segment_offsets_valid(int s, off_t max_offset) const;
   void _clean_bucket(Dir *b, int s, StripeSM *stripe);
   void _free_entry(Dir *e, int s);
   Dir *_delete_entry(Dir *e, Dir *p, int s);
   void _freelist_clean(int s, StripeSM *stripe);
   Dir *_freelist_pop(int s, StripeSM *stripe);
-  void unlink_from_freelist(Dir *e, int s);
+  void _unlink_from_freelist(Dir *e, int s);
   /// Counted over the segment's rows: the chains are corrupt wherever this is used.
-  int segment_entries_used(int s) const;
+  int _segment_entries_used(int s) const;
 };
 
 // Global Functions
@@ -580,7 +580,7 @@ Directory::max_bucket_depth() const
 }
 
 inline void
-Directory::unlink_from_freelist(Dir *e, int s)
+Directory::_unlink_from_freelist(Dir *e, int s)
 {
   Dir *seg = this->_writable_segment(s);
   Dir *p   = dir_from_offset(dir_prev(e), seg);
