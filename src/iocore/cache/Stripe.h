@@ -152,7 +152,6 @@ protected:
   AggregateWriteBuffer _write_buffer;
 
   void               _clear_init(std::uint32_t hw_sector_size);
-  void               _init_dir();
   bool               _shm_directory_is_valid() const;
   [[nodiscard]] bool flush_aggregate_write_buffer(int fd);
 
@@ -191,7 +190,8 @@ Stripe::dirlen() const
 inline bool
 Stripe::dir_valid(const Dir *dir) const
 {
-  return (this->directory.header->phase == dir_phase(dir) ? this->vol_in_phase_valid(dir) : this->vol_out_of_phase_valid(dir));
+  return (this->directory.get_header()->phase == dir_phase(dir) ? this->vol_in_phase_valid(dir) :
+                                                                  this->vol_out_of_phase_valid(dir));
 }
 
 /**
@@ -200,45 +200,46 @@ Stripe::dir_valid(const Dir *dir) const
 inline bool
 Stripe::dir_agg_valid(const Dir *dir) const
 {
-  return (this->directory.header->phase == dir_phase(dir) ? this->vol_in_phase_valid(dir) : this->vol_out_of_phase_agg_valid(dir));
+  return (this->directory.get_header()->phase == dir_phase(dir) ? this->vol_in_phase_valid(dir) :
+                                                                  this->vol_out_of_phase_agg_valid(dir));
 }
 
 inline bool
 Stripe::dir_agg_buf_valid(const Dir *dir) const
 {
-  return (this->directory.header->phase == dir_phase(dir) && this->vol_in_phase_agg_buf_valid(dir));
+  return (this->directory.get_header()->phase == dir_phase(dir) && this->vol_in_phase_agg_buf_valid(dir));
 }
 
 inline int
 Stripe::vol_out_of_phase_valid(Dir const *e) const
 {
-  return (dir_offset(e) - 1 >= ((this->directory.header->agg_pos - this->start) / CACHE_BLOCK_SIZE));
+  return (dir_offset(e) - 1 >= ((this->directory.get_header()->agg_pos - this->start) / CACHE_BLOCK_SIZE));
 }
 
 inline int
 Stripe::vol_out_of_phase_agg_valid(Dir const *e) const
 {
-  return (dir_offset(e) - 1 >= ((this->directory.header->agg_pos - this->start + AGG_SIZE) / CACHE_BLOCK_SIZE));
+  return (dir_offset(e) - 1 >= ((this->directory.get_header()->agg_pos - this->start + AGG_SIZE) / CACHE_BLOCK_SIZE));
 }
 
 inline int
 Stripe::vol_out_of_phase_write_valid(Dir const *e) const
 {
-  return (dir_offset(e) - 1 >= ((this->directory.header->write_pos - this->start) / CACHE_BLOCK_SIZE));
+  return (dir_offset(e) - 1 >= ((this->directory.get_header()->write_pos - this->start) / CACHE_BLOCK_SIZE));
 }
 
 inline int
 Stripe::vol_in_phase_valid(Dir const *e) const
 {
   return (dir_offset(e) - 1 <
-          ((this->directory.header->write_pos + this->_write_buffer.get_buffer_pos() - this->start) / CACHE_BLOCK_SIZE));
+          ((this->directory.get_header()->write_pos + this->_write_buffer.get_buffer_pos() - this->start) / CACHE_BLOCK_SIZE));
 }
 
 inline int
 Stripe::vol_in_phase_agg_buf_valid(Dir const *e) const
 {
-  return (this->vol_offset(e) >= this->directory.header->write_pos &&
-          this->vol_offset(e) < (this->directory.header->write_pos + this->_write_buffer.get_buffer_pos()));
+  return (this->vol_offset(e) >= this->directory.get_header()->write_pos &&
+          this->vol_offset(e) < (this->directory.get_header()->write_pos + this->_write_buffer.get_buffer_pos()));
 }
 
 inline off_t

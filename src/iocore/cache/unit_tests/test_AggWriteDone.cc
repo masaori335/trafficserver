@@ -112,7 +112,7 @@ public:
     int64_t vol_used_before = ts::Metrics::Gauge::load(stripe->cache_vol->vol_rsb.direntries_used);
 
     stripe->io.aiocb.aio_fildes = stripe->fd;
-    stripe->io.aiocb.aio_offset = stripe->directory.header->write_pos;
+    stripe->io.aiocb.aio_offset = stripe->directory.get_header()->write_pos;
     stripe->io.aiocb.aio_nbytes = stripe->get_agg_buf_pos();
     stripe->io.aio_result       = -EIO;
     REQUIRE(!stripe->io.ok());

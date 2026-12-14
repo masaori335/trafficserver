@@ -23,6 +23,7 @@
 
 #include "iocore/eventsystem/Event.h"
 #include "main.h"
+#include "DirectoryTestAccess.h"
 
 #include "../P_CacheDir.h"
 #include "../P_CacheInternal.h"
@@ -46,6 +47,8 @@ static_assert(std::is_same_v<decltype(dir_bucket_row(std::declval<const Dir *>()
 static_assert(std::is_same_v<decltype(std::declval<const Directory &>().get_raw_dir()), const char *>);
 static_assert(std::is_same_v<decltype(std::declval<const Directory &>().get_segment(0)), const Dir *>);
 static_assert(std::is_same_v<decltype(std::declval<const Directory &>().get_entry(0)), const Dir *>);
+static_assert(std::is_same_v<decltype(std::declval<const Directory &>().get_header()), const StripeHeaderFooter *>);
+static_assert(std::is_same_v<decltype(std::declval<const Directory &>().get_footer()), const StripeHeaderFooter *>);
 
 static_assert(std::is_same_v<decltype(dir_in_seg(std::declval<Dir *>(), 0)), Dir *>);
 static_assert(std::is_same_v<decltype(dir_from_offset(0, std::declval<Dir *>())), Dir *>);
@@ -55,6 +58,8 @@ static_assert(std::is_same_v<decltype(dir_bucket_row(std::declval<Dir *>(), 0)),
 static_assert(std::is_same_v<decltype(std::declval<Directory &>().get_raw_dir()), char *>);
 static_assert(std::is_same_v<decltype(std::declval<Directory &>().get_segment(0)), Dir *>);
 static_assert(std::is_same_v<decltype(std::declval<Directory &>().get_entry(0)), Dir *>);
+static_assert(std::is_same_v<decltype(std::declval<Directory &>().get_header()), const StripeHeaderFooter *>);
+static_assert(std::is_same_v<decltype(std::declval<Directory &>().get_footer()), const StripeHeaderFooter *>);
 
 // insert(), overwrite() and remove() only read the entries they are handed.
 static_assert(std::is_same_v<decltype(std::declval<Directory &>().insert(nullptr, nullptr, std::declval<const Dir *>())), int>);
@@ -138,7 +143,7 @@ public:
     dir_set_head(&dir, true);
     dir_set_offset(&dir, 1);
 
-    stripe->directory.header->agg_pos = stripe->directory.header->write_pos += 1024;
+    DirectoryTestAccess::header(stripe->directory)->agg_pos = DirectoryTestAccess::header(stripe->directory)->write_pos += 1024;
 
     CacheKey key;
     rand_CacheKey(&key);
@@ -278,38 +283,38 @@ public:
       // repair that returns without mutating anything else would never reach disk and the loop would come back after
       // a crash. Each writer below returns before the flag is set for a normal mutation.
       corrupt_fresh_chain();
-      stripe->directory.header->dirty = 0;
+      stripe->directory.mark_clean();
       CHECK(stripe->directory.remove(&key, stripe, &absent) == 0);
       CHECK(stripe->directory.check());
-      CHECK(stripe->directory.header->dirty == 1);
+      CHECK(stripe->directory.get_header()->dirty == 1);
 
       corrupt_fresh_chain();
-      stripe->directory.header->dirty = 0;
+      stripe->directory.mark_clean();
       CHECK(stripe->directory.overwrite(&key, stripe, &dir1, &absent, true) == 0);
       CHECK(stripe->directory.check());
-      CHECK(stripe->directory.header->dirty == 1);
+      CHECK(stripe->directory.get_header()->dirty == 1);
 
       // _clean_bucket() and _freelist_pop() reach init_segment() too; neither early return is otherwise observable.
       // The wipe is also the only thing that can debit the entries it discards.
       corrupt_fresh_chain();
-      stripe->directory.header->dirty = 0;
-      int64_t used_before             = ts::Metrics::Gauge::load(cache_rsb.direntries_used);
-      int64_t vol_used_before         = ts::Metrics::Gauge::load(stripe->cache_vol->vol_rsb.direntries_used);
-      int     discarded               = count_segment_entries(s1);
+      stripe->directory.mark_clean();
+      int64_t used_before     = ts::Metrics::Gauge::load(cache_rsb.direntries_used);
+      int64_t vol_used_before = ts::Metrics::Gauge::load(stripe->cache_vol->vol_rsb.direntries_used);
+      int     discarded       = count_segment_entries(s1);
       CHECK(discarded > 0);
       CHECK(stripe->directory.bucket_loop_fix(dir_bucket(b1, stripe->directory.get_segment(s1)), s1, stripe) == 1);
       CHECK(stripe->directory.check());
-      CHECK(stripe->directory.header->dirty == 1);
+      CHECK(stripe->directory.get_header()->dirty == 1);
       CHECK(count_segment_entries(s1) == 0);
       CHECK(ts::Metrics::Gauge::load(cache_rsb.direntries_used) == used_before - discarded);
       CHECK(ts::Metrics::Gauge::load(stripe->cache_vol->vol_rsb.direntries_used) == vol_used_before - discarded);
 
       // A walk that finds no loop wipes nothing, so it must leave the flag and the gauges alone.
-      stripe->directory.header->dirty = 0;
-      used_before                     = ts::Metrics::Gauge::load(cache_rsb.direntries_used);
-      vol_used_before                 = ts::Metrics::Gauge::load(stripe->cache_vol->vol_rsb.direntries_used);
+      stripe->directory.mark_clean();
+      used_before     = ts::Metrics::Gauge::load(cache_rsb.direntries_used);
+      vol_used_before = ts::Metrics::Gauge::load(stripe->cache_vol->vol_rsb.direntries_used);
       CHECK(stripe->directory.bucket_loop_fix(dir_bucket(b1, stripe->directory.get_segment(s1)), s1, stripe) == 0);
-      CHECK(stripe->directory.header->dirty == 0);
+      CHECK(stripe->directory.get_header()->dirty == 0);
       CHECK(ts::Metrics::Gauge::load(cache_rsb.direntries_used) == used_before);
       CHECK(ts::Metrics::Gauge::load(stripe->cache_vol->vol_rsb.direntries_used) == vol_used_before);
     }
@@ -318,9 +323,9 @@ public:
     // nothing: its freelist_length() walks the free list, not the bucket chain.
     stripe->clear_dir();
     rand_CacheKey(&key);
-    s1                                = key.slice32(0) % stripe->directory.segments;
-    b1                                = key.slice32(1) % stripe->directory.buckets;
-    stripe->directory.header->agg_pos = stripe->directory.header->write_pos += 1024;
+    s1                                                      = key.slice32(0) % stripe->directory.segments;
+    b1                                                      = key.slice32(1) % stripe->directory.buckets;
+    DirectoryTestAccess::header(stripe->directory)->agg_pos = DirectoryTestAccess::header(stripe->directory)->write_pos += 1024;
     dir_clear(&dir1);
     dir_set_offset(&dir1, 1);
     corrupt_fresh_chain();
@@ -332,7 +337,7 @@ public:
     // thread bucket 0's head through every non-head row and on into bucket 1's head, one past max_bucket_depth().
     // The assertion that matters is the absent chain_tag overrun, which the sanitizer builds catch.
     stripe->clear_dir();
-    stripe->directory.header->agg_pos = stripe->directory.header->write_pos += 1024;
+    DirectoryTestAccess::header(stripe->directory)->agg_pos = DirectoryTestAccess::header(stripe->directory)->write_pos += 1024;
     {
       Dir *seg_dir   = stripe->directory.get_segment(0);
       auto link_next = [&](int64_t index, int64_t next_index) {
@@ -366,8 +371,8 @@ public:
       // been overwritten, so it is stale.
       dir_clear(&dir1);
       dir_set_offset(&dir1, 1);
-      dir_set_phase(&dir1, !stripe->directory.header->phase);
-      stripe->directory.header->agg_pos = stripe->directory.header->write_pos += 1024;
+      dir_set_phase(&dir1, !stripe->directory.get_header()->phase);
+      DirectoryTestAccess::header(stripe->directory)->agg_pos = DirectoryTestAccess::header(stripe->directory)->write_pos += 1024;
       REQUIRE(!stripe->dir_valid(&dir1));
       REQUIRE(stripe->directory.insert(&key, stripe, &dir1));
 
@@ -391,19 +396,19 @@ public:
       s1 = key.slice32(0) % stripe->directory.segments;
       b1 = key.slice32(1) % stripe->directory.buckets;
 
-      stripe->directory.header->agg_pos = stripe->directory.header->write_pos += 1024;
+      DirectoryTestAccess::header(stripe->directory)->agg_pos = DirectoryTestAccess::header(stripe->directory)->write_pos += 1024;
 
       Dir stale;
       dir_clear(&stale);
       dir_set_offset(&stale, 1);
-      dir_set_phase(&stale, !stripe->directory.header->phase);
+      dir_set_phase(&stale, !stripe->directory.get_header()->phase);
       REQUIRE(!stripe->dir_valid(&stale));
       REQUIRE(stripe->directory.insert(&key, stripe, &stale));
 
       Dir live;
       dir_clear(&live);
       dir_set_offset(&live, 2);
-      dir_set_phase(&live, stripe->directory.header->phase);
+      dir_set_phase(&live, stripe->directory.get_header()->phase);
       REQUIRE(stripe->dir_valid(&live));
       REQUIRE(stripe->directory.insert(&key, stripe, &live));
 
@@ -437,16 +442,16 @@ public:
       Dir stale;
       dir_clear(&stale);
       dir_set_offset(&stale, 1);
-      dir_set_phase(&stale, !stripe->directory.header->phase);
+      dir_set_phase(&stale, !stripe->directory.get_header()->phase);
 
       Dir live;
       dir_clear(&live);
       dir_set_offset(&live, 1);
-      dir_set_phase(&live, stripe->directory.header->phase);
+      dir_set_phase(&live, stripe->directory.get_header()->phase);
 
       auto insert_stale_then_live = [&]() {
         stripe->clear_dir();
-        stripe->directory.header->agg_pos = stripe->directory.header->write_pos += 1024;
+        DirectoryTestAccess::header(stripe->directory)->agg_pos = DirectoryTestAccess::header(stripe->directory)->write_pos += 1024;
         REQUIRE(!stripe->dir_valid(&stale));
         REQUIRE(stripe->dir_valid(&live));
         REQUIRE(stripe->directory.insert(&key, stripe, &stale));
@@ -481,13 +486,13 @@ public:
     Dbg(dbg_ctl_cache_dir_test, "bucket chain into the free list test");
     for (bool free_list_loops : {false, true}) {
       stripe->clear_dir();
-      stripe->directory.header->agg_pos = stripe->directory.header->write_pos += 1024;
+      DirectoryTestAccess::header(stripe->directory)->agg_pos = DirectoryTestAccess::header(stripe->directory)->write_pos += 1024;
 
       int  s       = 0;
       Dir *seg_dir = stripe->directory.get_segment(s);
 
       auto free_entry_at = [&](int hops) {
-        Dir *e = dir_from_offset(stripe->directory.header->freelist[s], seg_dir);
+        Dir *e = dir_from_offset(stripe->directory.get_header()->freelist[s], seg_dir);
         for (int i = 0; i < hops; i++) {
           ink_release_assert(e);
           e = next_dir(e, seg_dir);
@@ -499,7 +504,7 @@ public:
       Dir *head = dir_bucket(3, seg_dir);
       dir_clear(head);
       dir_set_offset(head, 1);
-      dir_set_phase(head, stripe->directory.header->phase);
+      dir_set_phase(head, stripe->directory.get_header()->phase);
       REQUIRE(stripe->dir_valid(head));
       dir_set_next(head, dir_to_offset(free_entry_at(100), seg_dir));
       if (free_list_loops) {
@@ -508,9 +513,9 @@ public:
 
       CHECK(!stripe->directory.segment_links_valid(s));
 
-      stripe->directory.header->dirty = 0;
+      stripe->directory.mark_clean();
       CHECK(stripe->directory.clear_corrupt_segments(DIR_OFFSET_MAX) == 1);
-      CHECK(stripe->directory.header->dirty == 1);
+      CHECK(stripe->directory.get_header()->dirty == 1);
       CHECK(stripe->directory.segment_links_valid(s));
       CHECK(dir_offset(head) == 0);
       CHECK(stripe->directory.freelist_length(s) == (DIR_DEPTH - 1) * stripe->directory.buckets);
@@ -523,7 +528,7 @@ public:
     // dir_valid() has no upper bound for an out of phase entry, so a corrupt entry can point past the stripe.
     SECTION("entry offset past the stripe")
     {
-      stripe->directory.header->agg_pos = stripe->directory.header->write_pos += 1024;
+      DirectoryTestAccess::header(stripe->directory)->agg_pos = DirectoryTestAccess::header(stripe->directory)->write_pos += 1024;
 
       int         s          = 0;
       const off_t data_end   = stripe->skip + stripe->len;
@@ -532,7 +537,7 @@ public:
 
       dir_clear(head);
       dir_set_offset(head, max_offset);
-      dir_set_phase(head, !stripe->directory.header->phase);
+      dir_set_phase(head, !stripe->directory.get_header()->phase);
       CHECK(stripe->vol_offset(head) < data_end);
       CHECK(stripe->directory.clear_corrupt_segments(max_offset) == 0);
 

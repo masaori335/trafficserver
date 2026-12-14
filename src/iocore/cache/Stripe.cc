@@ -155,25 +155,25 @@ Stripe::_init_directory(std::size_t directory_size, int header_size, int footer_
 bool
 Stripe::_shm_directory_is_valid() const
 {
-  if (this->directory.header->sector_size == 0 || this->directory.header->sector_size > STORE_BLOCK_SIZE) {
+  if (this->directory.get_header()->sector_size == 0 || this->directory.get_header()->sector_size > STORE_BLOCK_SIZE) {
     return false;
   }
 
-  if (this->directory.header->phase > 1) {
+  if (this->directory.get_header()->phase > 1) {
     return false;
   }
 
   const off_t data_lo = this->start;
   const off_t data_hi = this->skip + this->len;
 
-  if (this->directory.header->write_pos < data_lo || this->directory.header->write_pos > data_hi ||
-      this->directory.header->last_write_pos < data_lo || this->directory.header->last_write_pos > data_hi ||
-      this->directory.header->agg_pos < data_lo || this->directory.header->agg_pos > data_hi) {
+  if (this->directory.get_header()->write_pos < data_lo || this->directory.get_header()->write_pos > data_hi ||
+      this->directory.get_header()->last_write_pos < data_lo || this->directory.get_header()->last_write_pos > data_hi ||
+      this->directory.get_header()->agg_pos < data_lo || this->directory.get_header()->agg_pos > data_hi) {
     return false;
   }
 
   // Not a clean-shutdown artifact if the write cursor never quiesced.
-  if (this->directory.header->agg_pos != this->directory.header->write_pos) {
+  if (this->directory.get_header()->agg_pos != this->directory.get_header()->write_pos) {
     return false;
   }
 
@@ -182,7 +182,7 @@ Stripe::_shm_directory_is_valid() const
   std::vector<bool> visited;
 
   for (int s = 0; s < this->directory.segments; s++) {
-    if (this->directory.header->freelist[s] >= segment_entries) {
+    if (this->directory.get_header()->freelist[s] >= segment_entries) {
       return false;
     }
 
@@ -232,7 +232,7 @@ Stripe::_shm_segment_membership_is_valid(int s, const Dir *seg, int64_t segment_
 
   visited.assign(segment_entries, false);
 
-  int64_t node = this->directory.header->freelist[s];
+  int64_t node = this->directory.get_header()->freelist[s];
   int64_t prev = 0;
 
   while (node != 0) {
@@ -415,13 +415,13 @@ Stripe::dir_check()
   printf("    Objects:         %d\n", head);
   printf("    Average Size:    %" PRIu64 "\n", head ? (bytes_in_use / head) : 0);
   printf("    Average Frags:   %.2f\n", head ? static_cast<float>(in_use) / head : 0);
-  printf("    Write Position:  %" PRIu64 "\n", directory.header->write_pos - start);
-  printf("    Wrap Count:      %d\n", directory.header->cycle);
-  printf("    Phase:           %s\n", directory.header->phase ? "true" : "false");
-  ink_ctime_r(&directory.header->create_time, tt);
+  printf("    Write Position:  %" PRIu64 "\n", directory.get_header()->write_pos - start);
+  printf("    Wrap Count:      %d\n", directory.get_header()->cycle);
+  printf("    Phase:           %s\n", directory.get_header()->phase ? "true" : "false");
+  ink_ctime_r(&directory.get_header()->create_time, tt);
   tt[strlen(tt) - 1] = 0;
-  printf("    Sync Serial:     %u\n", directory.header->sync_serial);
-  printf("    Write Serial:    %u\n", directory.header->write_serial);
+  printf("    Sync Serial:     %u\n", directory.get_header()->sync_serial);
+  printf("    Write Serial:    %u\n", directory.get_header()->write_serial);
   printf("    Create Time:     %s\n", tt);
   printf("\n");
   printf("  Fragment size demographics\n");
@@ -449,53 +449,23 @@ Stripe::dir_check()
 void
 Stripe::_clear_init(std::uint32_t hw_sector_size)
 {
-  size_t dir_len = this->dirlen();
-  memset(this->directory.get_raw_dir(), 0, dir_len);
-  this->_init_dir();
-  this->directory.header->magic          = STRIPE_MAGIC;
-  this->directory.header->version._major = CACHE_DB_MAJOR_VERSION;
-  this->directory.header->version._minor = CACHE_DB_MINOR_VERSION;
-  this->scan_pos = this->directory.header->agg_pos = this->directory.header->write_pos = this->start;
-  this->directory.header->last_write_pos                                               = this->directory.header->write_pos;
-  this->directory.header->phase                                                        = 0;
-  this->directory.header->cycle                                                        = 0;
-  this->directory.header->create_time                                                  = time(nullptr);
-  this->directory.header->dirty                                                        = 0;
-  this->sector_size = this->directory.header->sector_size = hw_sector_size;
-  *this->directory.footer                                 = *this->directory.header;
-}
-
-void
-Stripe::_init_dir()
-{
-  int b, s, l;
-
-  for (s = 0; s < this->directory.segments; s++) {
-    this->directory.header->freelist[s] = 0;
-    Dir *seg                            = this->directory.get_segment(s);
-    for (l = 1; l < DIR_DEPTH; l++) {
-      for (b = 0; b < this->directory.buckets; b++) {
-        Dir *bucket = dir_bucket(b, seg);
-        this->directory.free_entry(dir_bucket_row(bucket, l), s);
-      }
-    }
-  }
+  this->directory.reset(this->start, hw_sector_size);
+  this->scan_pos    = this->start;
+  this->sector_size = hw_sector_size;
 }
 
 bool
 Stripe::flush_aggregate_write_buffer(int fd)
 {
   // set write limit
-  this->directory.header->agg_pos = this->directory.header->write_pos + this->_write_buffer.get_buffer_pos();
+  this->directory.begin_agg_write(this->_write_buffer.get_buffer_pos());
 
-  if (!this->_write_buffer.flush(fd, this->directory.header->write_pos)) {
+  if (!this->_write_buffer.flush(fd, this->directory.get_header()->write_pos)) {
     return false;
   }
-  this->directory.header->last_write_pos  = this->directory.header->write_pos;
-  this->directory.header->write_pos      += this->_write_buffer.get_buffer_pos();
-  ink_assert(this->directory.header->write_pos == this->directory.header->agg_pos);
+  this->directory.finish_agg_write(this->_write_buffer.get_buffer_pos());
+  ink_assert(this->directory.get_header()->write_pos == this->directory.get_header()->agg_pos);
   this->_write_buffer.reset_buffer_pos();
-  this->directory.header->write_serial++;
 
   return true;
 }
@@ -507,7 +477,7 @@ Stripe::copy_from_aggregate_write_buffer(char *dest, Dir const &dir, size_t nbyt
     return false;
   }
 
-  int agg_offset = this->vol_offset(&dir) - this->directory.header->write_pos;
+  int agg_offset = this->vol_offset(&dir) - this->directory.get_header()->write_pos;
   this->_write_buffer.copy_from(dest, agg_offset, nbytes);
   return true;
 }

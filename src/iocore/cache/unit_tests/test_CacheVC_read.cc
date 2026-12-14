@@ -22,6 +22,7 @@
  */
 
 #include "main.h"
+#include "DirectoryTestAccess.h"
 #include "test_doubles.h"
 
 #include "../P_CacheInternal.h"
@@ -41,12 +42,13 @@ namespace
 constexpr std::size_t BUFFER_SIZE = 8192;
 
 void
-init_stripe_for_reading(StripeSM &stripe, StripeHeaderFooter &header)
+init_stripe_for_reading(StripeSM &stripe)
 {
-  header.write_pos        = stripe.start + 8 * CACHE_BLOCK_SIZE;
-  header.agg_pos          = header.write_pos;
-  header.phase            = 0;
-  stripe.directory.header = &header;
+  StripeHeaderFooter &header{*DirectoryTestAccess::header(stripe.directory)};
+
+  header           = {};
+  header.write_pos = stripe.start + 8 * CACHE_BLOCK_SIZE;
+  header.agg_pos   = header.write_pos;
 }
 
 Dir
@@ -137,9 +139,8 @@ TEST_CASE("handleReadDone checks Doc lengths at the 4K boundary", "[cache][read]
 
   CacheDisk disk;
   init_disk(disk);
-  StripeSM           stripe{&disk, 10, 0};
-  StripeHeaderFooter header{};
-  init_stripe_for_reading(stripe, header);
+  StripeSM stripe{&disk, 10, 0};
+  init_stripe_for_reading(stripe);
 
   Dir      dir = dir_at_stripe_start();
   CacheKey key;
@@ -184,9 +185,8 @@ TEST_CASE("handleReadDone leaves an unfit Doc that is not ours as a collision", 
 
   CacheDisk disk;
   init_disk(disk);
-  StripeSM           stripe{&disk, 10, 0};
-  StripeHeaderFooter header{};
-  init_stripe_for_reading(stripe, header);
+  StripeSM stripe{&disk, 10, 0};
+  init_stripe_for_reading(stripe);
 
   Dir      dir = dir_at_stripe_start();
   CacheKey key;
@@ -244,9 +244,8 @@ TEST_CASE("openWriteOverwrite keeps a corrupt Doc out of first_buf", "[cache][wr
 
   CacheDisk disk;
   init_disk(disk);
-  StripeSM           stripe{&disk, 10, 0};
-  StripeHeaderFooter header{};
-  init_stripe_for_reading(stripe, header);
+  StripeSM stripe{&disk, 10, 0};
+  init_stripe_for_reading(stripe);
 
   Dir      dir = dir_at_stripe_start();
   CacheKey key;

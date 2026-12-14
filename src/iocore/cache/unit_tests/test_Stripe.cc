@@ -22,6 +22,7 @@
  */
 
 #include "main.h"
+#include "DirectoryTestAccess.h"
 #include "test_doubles.h"
 
 #include "../P_CacheInternal.h"
@@ -84,8 +85,10 @@ std::array<AddWriterBranchTest, 32> add_writer_branch_test_cases = {
 // We can't return a stripe from this function because the copy
 // and move constructors are deleted.
 static std::FILE *
-init_stripe_for_writing(StripeSM &stripe, StripeHeaderFooter &header, CacheVol &cache_vol)
+init_stripe_for_writing(StripeSM &stripe, CacheVol &cache_vol)
 {
+  StripeHeaderFooter &header{*DirectoryTestAccess::header(stripe.directory)};
+
   stripe.cache_vol                             = &cache_vol;
   cache_rsb.write_bytes                        = ts::Metrics::Counter::createPtr("unit_test.write.bytes");
   stripe.cache_vol->vol_rsb.write_bytes        = ts::Metrics::Counter::createPtr("unit_test.write.bytes");
@@ -98,10 +101,9 @@ init_stripe_for_writing(StripeSM &stripe, StripeHeaderFooter &header, CacheVol &
   // based on the distance of the write_pos from this point. If we ever move
   // the write head before the start of the stripe data section, we will
   // underflow offset calculations and end up in big trouble.
-  header.write_pos        = stripe.start;
-  header.agg_pos          = 1;
-  header.phase            = 0;
-  stripe.directory.header = &header;
+  header.write_pos = stripe.start;
+  header.agg_pos   = 1;
+  header.phase     = 0;
   return attach_tmpfile_to_stripe(stripe);
 }
 
@@ -168,12 +170,12 @@ TEST_CASE("aggWrite behavior with f.evacuator unset")
 {
   CacheDisk disk;
   init_disk(disk);
-  StripeSM           stripe{&disk, 10, 0};
-  StripeHeaderFooter header;
-  CacheVol           cache_vol;
-  auto              *file{init_stripe_for_writing(stripe, header, cache_vol)};
-  WaitingVC          vc{&stripe};
-  char const        *source = "yay";
+  StripeSM            stripe{&disk, 10, 0};
+  StripeHeaderFooter &header{*DirectoryTestAccess::header(stripe.directory)};
+  CacheVol            cache_vol;
+  auto               *file{init_stripe_for_writing(stripe, cache_vol)};
+  WaitingVC           vc{&stripe};
+  char const         *source = "yay";
   vc.set_test_data(source, 4);
   vc.set_write_len(4);
   vc.set_agg_len(stripe.round_to_approx_size(vc.write_len + vc.header_len + vc.frag_len));
@@ -277,14 +279,14 @@ TEST_CASE("aggWrite behavior with f.evacuator set")
 {
   CacheDisk disk;
   init_disk(disk);
-  StripeSM           stripe{&disk, 10, 0};
-  StripeHeaderFooter header;
-  CacheVol           cache_vol;
-  auto              *file{init_stripe_for_writing(stripe, header, cache_vol)};
-  WaitingVC          vc{&stripe};
-  char              *source = new char[sizeof(Doc) + 4]{};
-  const char        *yay    = "yay";
-  Doc                doc{};
+  StripeSM            stripe{&disk, 10, 0};
+  StripeHeaderFooter &header{*DirectoryTestAccess::header(stripe.directory)};
+  CacheVol            cache_vol;
+  auto               *file{init_stripe_for_writing(stripe, cache_vol)};
+  WaitingVC           vc{&stripe};
+  char               *source = new char[sizeof(Doc) + 4]{};
+  const char         *yay    = "yay";
+  Doc                 doc{};
   doc.magic     = DOC_MAGIC;
   doc.len       = sizeof(Doc) + 4;
   doc.total_len = 4;
@@ -422,11 +424,11 @@ TEST_CASE("hit evacuation window is the configured share of the stripe ahead of 
   CacheDisk disk;
   init_disk(disk);
   HitEvacuateWindowStripe stripe{&disk, 10, 0};
-  StripeHeaderFooter      header{};
+  StripeHeaderFooter     &header{*DirectoryTestAccess::header(stripe.directory)};
   int const               saved_percent = cache_config_hit_evacuate_percent;
 
-  stripe.directory.header = &header;
-  stripe.start            = 0;
+  header       = {};
+  stripe.start = 0;
 
   off_t const store_blocks = 1000000;
   off_t const dir_blocks   = store_blocks * (STORE_BLOCK_SIZE / CACHE_BLOCK_SIZE);
@@ -480,4 +482,82 @@ TEST_CASE("hit evacuation window is the configured share of the stripe ahead of 
   }
 
   cache_config_hit_evacuate_percent = saved_percent;
+}
+
+TEST_CASE("Directory header writers keep the cursor, the serials and the footer in step")
+{
+  constexpr std::uint32_t SECTOR_SIZE   = 512;  ///< Sector size reset() records.
+  constexpr off_t         AGG_WRITE_LEN = 4096; ///< Bytes in one aggregate write.
+  constexpr std::uint32_t SYNC_SERIAL   = 7;    ///< Serial set_sync_serial() stamps.
+
+  CacheDisk disk;
+  init_disk(disk);
+  StripeSM                  stripe{&disk, 10, 0};
+  Directory                &directory = stripe.directory;
+  off_t const               start     = stripe.start;
+  StripeHeaderFooter const &header    = *directory.get_header();
+  StripeHeaderFooter const &footer    = *directory.get_footer();
+
+  directory.reset(start, SECTOR_SIZE);
+
+  SECTION("reset starts the cursor at the stripe start and copies the header into the footer")
+  {
+    CHECK(header.magic == STRIPE_MAGIC);
+    CHECK(header.write_pos == start);
+    CHECK(header.agg_pos == start);
+    CHECK(header.last_write_pos == start);
+    CHECK(header.phase == 0);
+    CHECK(header.cycle == 0);
+    CHECK(header.dirty == 0);
+    CHECK(header.sector_size == SECTOR_SIZE);
+    CHECK(footer.magic == STRIPE_MAGIC);
+    CHECK(footer.write_pos == start);
+  }
+
+  SECTION("an aggregate write moves the cursor past its bytes and bumps the write serial")
+  {
+    std::uint32_t const write_serial = header.write_serial;
+
+    directory.begin_agg_write(AGG_WRITE_LEN);
+    CHECK(header.agg_pos == start + AGG_WRITE_LEN);
+    CHECK(header.write_pos == start);
+
+    directory.finish_agg_write(AGG_WRITE_LEN);
+    CHECK(header.last_write_pos == start);
+    CHECK(header.write_pos == start + AGG_WRITE_LEN);
+    CHECK(header.write_pos == header.agg_pos);
+    CHECK(header.write_serial == write_serial + 1);
+  }
+
+  SECTION("wrap restarts the cursor at the stripe start in the other phase")
+  {
+    directory.begin_agg_write(AGG_WRITE_LEN);
+    directory.finish_agg_write(AGG_WRITE_LEN);
+
+    directory.wrap(start);
+    CHECK(header.write_pos == start);
+    CHECK(header.agg_pos == start);
+    CHECK(header.phase == 1);
+    CHECK(header.cycle == 1);
+
+    directory.wrap(start);
+    CHECK(header.phase == 0);
+    CHECK(header.cycle == 2);
+  }
+
+  SECTION("set_sync_serial stamps the header and the footer")
+  {
+    directory.set_sync_serial(SYNC_SERIAL);
+    CHECK(header.sync_serial == SYNC_SERIAL);
+    CHECK(footer.sync_serial == SYNC_SERIAL);
+  }
+
+  SECTION("mark_clean clears the flag a directory change sets")
+  {
+    directory.init_segment(0, nullptr);
+    REQUIRE(header.dirty == 1);
+
+    directory.mark_clean();
+    CHECK(header.dirty == 0);
+  }
 }

@@ -290,10 +290,8 @@ public:
   Directory(const Directory &)            = delete;
   Directory &operator=(const Directory &) = delete;
 
-  StripeHeaderFooter *header{};
-  StripeHeaderFooter *footer{};
-  int                 segments{};
-  off_t               buckets{};
+  int   segments{};
+  off_t buckets{};
 
   /** Backs the directory with @a size bytes, laid out as the header, the entries from offset @a header_size on, and
    * the footer in the last @a footer_size bytes. Called at most once.
@@ -306,6 +304,28 @@ public:
   /// The directory as laid out on disk, header through footer: the I/O buffer, and the address CacheShm tracks it by.
   const char *get_raw_dir() const;
   char       *get_raw_dir();
+
+  /// The stripe's write cursor, serials and per-segment free lists, as stored at the start of the directory.
+  const StripeHeaderFooter *get_header() const;
+
+  /// The trailer stored after the entries; it repeats the header's magic and sync serial.
+  const StripeHeaderFooter *get_footer() const;
+
+  // Outside Directory, the header and footer are written only through these, and by the disk reads into get_raw_dir()
+  // that load them.
+
+  /// Empties every segment and starts a new header and footer with the write cursor at @a start, for @a sector_size.
+  void reset(off_t start, std::uint32_t sector_size);
+  /// Marks the @a len bytes past the write cursor as the aggregate write in flight.
+  void begin_agg_write(off_t len);
+  /// Moves the write cursor past the @a len bytes of the aggregate write just completed, and bumps the write serial.
+  void finish_agg_write(off_t len);
+  /// Starts the next pass over the stripe from @a start, in the opposite phase.
+  void wrap(off_t start);
+  /// Stamps @a serial on both the header and the footer, for the directory copy that is written next.
+  void set_sync_serial(std::uint32_t serial);
+  /// Records that the directory is about to be copied for a sync, so CacheSync skips it until it changes again.
+  void mark_clean();
 
   /* Total number of dir entries.
    */
@@ -360,10 +380,20 @@ public:
   int clear_corrupt_segments(off_t max_offset);
 
 private:
-  char       *_raw_dir{nullptr};
-  std::size_t _raw_dir_size{0};
-  bool        _raw_dir_huge{false}; ///< Whether @c _raw_dir came from the hugepage allocator, which frees differently.
-  Dir        *_dir{nullptr};        ///< The first entry of the first segment, just past the header in @c _raw_dir.
+  char               *_raw_dir{nullptr};
+  std::size_t         _raw_dir_size{0};
+  bool                _raw_dir_huge{false}; ///< Whether @c _raw_dir came from the hugepage allocator, which frees differently.
+  Dir                *_dir{nullptr};        ///< The first entry of the first segment, just past the header in @c _raw_dir.
+  StripeHeaderFooter *_header{nullptr};
+  StripeHeaderFooter *_footer{nullptr};
+
+  // Named apart from get_header()/get_footer(): a private overload would win overload resolution for every non-const
+  // caller, readers included, and then fail the access check.
+  StripeHeaderFooter *_writable_header();
+  StripeHeaderFooter *_writable_footer();
+
+  /// Lets the unit tests set up states that no member produces; see unit_tests/DirectoryTestAccess.h.
+  friend struct DirectoryTestAccess;
 
   bool segment_offsets_valid(int s, off_t max_offset) const;
   void _clean_bucket(Dir *b, int s, StripeSM *stripe);
@@ -495,6 +525,30 @@ Directory::get_raw_dir()
   return this->_raw_dir;
 }
 
+inline const StripeHeaderFooter *
+Directory::get_header() const
+{
+  return this->_header;
+}
+
+inline StripeHeaderFooter *
+Directory::_writable_header()
+{
+  return this->_header;
+}
+
+inline const StripeHeaderFooter *
+Directory::get_footer() const
+{
+  return this->_footer;
+}
+
+inline StripeHeaderFooter *
+Directory::_writable_footer()
+{
+  return this->_footer;
+}
+
 inline const Dir *
 Directory::get_segment(int s) const
 {
@@ -533,7 +587,7 @@ Directory::unlink_from_freelist(Dir *e, int s)
   if (p) {
     dir_set_next(p, dir_next(e));
   } else {
-    this->header->freelist[s] = dir_next(e);
+    this->_writable_header()->freelist[s] = dir_next(e);
   }
   Dir *n = dir_from_offset(dir_next(e), seg);
   if (n) {
@@ -544,11 +598,11 @@ Directory::unlink_from_freelist(Dir *e, int s)
 inline Dir *
 Directory::delete_entry(Dir *e, Dir *p, int s)
 {
-  Dir *seg            = this->get_segment(s);
-  int  no             = dir_next(e);
-  this->header->dirty = 1;
+  Dir *seg                        = this->get_segment(s);
+  int  no                         = dir_next(e);
+  this->_writable_header()->dirty = 1;
   if (p) {
-    unsigned int fo = this->header->freelist[s];
+    unsigned int fo = this->get_header()->freelist[s];
     unsigned int eo = dir_to_offset(e, seg);
     dir_clear(e);
     dir_set_next(p, no);
@@ -556,7 +610,7 @@ Directory::delete_entry(Dir *e, Dir *p, int s)
     if (fo) {
       dir_set_prev(dir_from_offset(fo, seg), eo);
     }
-    this->header->freelist[s] = eo;
+    this->_writable_header()->freelist[s] = eo;
   } else {
     Dir *n = next_dir(e, seg);
     if (n) {

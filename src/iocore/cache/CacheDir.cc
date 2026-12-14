@@ -204,9 +204,9 @@ Directory::allocate(const char *shm_key, std::size_t size, int header_size, int 
   }
   this->_raw_dir_size = size;
   this->_dir          = reinterpret_cast<Dir *>(this->_raw_dir + header_size);
-  this->header        = reinterpret_cast<StripeHeaderFooter *>(this->_raw_dir);
+  this->_header       = reinterpret_cast<StripeHeaderFooter *>(this->_raw_dir);
   std::size_t const footer_offset{size - static_cast<std::size_t>(footer_size)};
-  this->footer = reinterpret_cast<StripeHeaderFooter *>(this->_raw_dir + footer_offset);
+  this->_footer = reinterpret_cast<StripeHeaderFooter *>(this->_raw_dir + footer_offset);
 }
 
 // coverity[exn_spec_violation] - ink_assert aborts (doesn't throw), Dbg is exception-safe
@@ -241,6 +241,70 @@ Directory::~Directory()
   }
 }
 
+void
+Directory::reset(off_t start, std::uint32_t sector_size)
+{
+  memset(this->_raw_dir, 0, this->_raw_dir_size);
+  for (int s = 0; s < this->segments; s++) {
+    this->init_segment(s, nullptr);
+  }
+
+  StripeHeaderFooter *header = this->_writable_header();
+
+  header->magic          = STRIPE_MAGIC;
+  header->version._major = CACHE_DB_MAJOR_VERSION;
+  header->version._minor = CACHE_DB_MINOR_VERSION;
+  header->agg_pos = header->write_pos = start;
+  header->last_write_pos              = start;
+  header->phase                       = 0;
+  header->cycle                       = 0;
+  header->create_time                 = time(nullptr);
+  header->dirty                       = 0;
+  header->sector_size                 = sector_size;
+  *this->_writable_footer()           = *header;
+}
+
+void
+Directory::begin_agg_write(off_t len)
+{
+  StripeHeaderFooter *header = this->_writable_header();
+
+  header->agg_pos = header->write_pos + len;
+}
+
+void
+Directory::finish_agg_write(off_t len)
+{
+  StripeHeaderFooter *header = this->_writable_header();
+
+  header->last_write_pos  = header->write_pos;
+  header->write_pos      += len;
+  header->write_serial++;
+}
+
+void
+Directory::wrap(off_t start)
+{
+  StripeHeaderFooter *header = this->_writable_header();
+
+  header->write_pos = start;
+  header->phase     = !header->phase;
+  header->cycle++;
+  header->agg_pos = header->write_pos;
+}
+
+void
+Directory::set_sync_serial(std::uint32_t serial)
+{
+  this->_writable_footer()->sync_serial = this->_writable_header()->sync_serial = serial;
+}
+
+void
+Directory::mark_clean()
+{
+  this->_writable_header()->dirty = 0;
+}
+
 int
 Directory::segment_entries_used(int s) const
 {
@@ -270,8 +334,8 @@ Directory::init_segment(int s, Stripe *stripe)
     }
   }
 
-  this->header->freelist[s] = 0;
-  Dir *seg                  = this->get_segment(s);
+  this->_writable_header()->freelist[s] = 0;
+  Dir *seg                              = this->get_segment(s);
   int  l, b;
   memset(static_cast<void *>(seg), 0, SIZEOF_DIR * DIR_DEPTH * this->buckets);
   for (l = 1; l < DIR_DEPTH; l++) {
@@ -281,7 +345,7 @@ Directory::init_segment(int s, Stripe *stripe)
     }
   }
   // Callers can return straight after the wipe, and CacheSync skips a directory that is not dirty.
-  this->header->dirty = 1;
+  this->_writable_header()->dirty = 1;
 }
 
 // break the infinite loop in directory entries
@@ -302,7 +366,7 @@ Directory::freelist_length(int s)
 {
   int        free = 0;
   const Dir *seg  = this->get_segment(s);
-  const Dir *e    = dir_from_offset(this->header->freelist[s], seg);
+  const Dir *e    = dir_from_offset(this->get_header()->freelist[s], seg);
   // The caller owns the gauges for the count this returns.
   if (this->bucket_loop_fix(e, s, nullptr)) {
     return (DIR_DEPTH - 1) * this->buckets;
@@ -387,7 +451,7 @@ Directory::segment_links_valid(int s) const
       return false;
     }
   }
-  return walk(this->header->freelist[s]);
+  return walk(this->get_header()->freelist[s]);
 }
 
 bool
@@ -490,7 +554,7 @@ void
 Directory::_freelist_clean(int s, StripeSM *stripe)
 {
   this->clean_segment(s, stripe);
-  if (this->header->freelist[s]) {
+  if (this->get_header()->freelist[s]) {
     return;
   }
   Warning("cache directory overflow on '%s' segment %d, purging...", stripe->disk->path, s);
@@ -514,18 +578,18 @@ Dir *
 Directory::_freelist_pop(int s, StripeSM *stripe)
 {
   Dir *seg = this->get_segment(s);
-  Dir *e   = dir_from_offset(this->header->freelist[s], seg);
+  Dir *e   = dir_from_offset(this->get_header()->freelist[s], seg);
   if (!e) {
     this->_freelist_clean(s, stripe);
     return nullptr;
   }
-  this->header->freelist[s] = dir_next(e);
+  this->_writable_header()->freelist[s] = dir_next(e);
   // if the freelist if bad, punt.
   if (dir_offset(e)) {
     this->init_segment(s, stripe);
     return nullptr;
   }
-  Dir *h = dir_from_offset(this->header->freelist[s], seg);
+  Dir *h = dir_from_offset(this->get_header()->freelist[s], seg);
   if (h) {
     dir_set_prev(h, 0);
   }
@@ -536,13 +600,13 @@ void
 Directory::free_entry(Dir *e, int s)
 {
   Dir         *seg = this->get_segment(s);
-  unsigned int fo  = this->header->freelist[s];
+  unsigned int fo  = this->get_header()->freelist[s];
   unsigned int eo  = dir_to_offset(e, seg);
   dir_set_next(e, fo);
   if (fo) {
     dir_set_prev(dir_from_offset(fo, seg), eo);
   }
-  this->header->freelist[s] = eo;
+  this->_writable_header()->freelist[s] = eo;
 }
 
 int
@@ -685,7 +749,7 @@ Lfill:
   ATS_PROBE7(cache_dir_insert, stripe->fd, s, dir_to_offset(e, seg), dir_offset(e), dir_approx_size(e), key->slice64(0),
              key->slice64(1));
   CHECK_DIR(d);
-  stripe->directory.header->dirty = 1;
+  this->_writable_header()->dirty = 1;
   ts::Metrics::Gauge::increment(cache_rsb.direntries_used);
   ts::Metrics::Gauge::increment(stripe->cache_vol->vol_rsb.direntries_used);
 
@@ -774,7 +838,7 @@ Lfill:
   DDbg(dbg_ctl_dir_overwrite, "overwrite %p %X into vol %d bucket %d at %p tag %X %X boffset %" PRId64 "", e, key->slice32(0),
        stripe->fd, bi, e, t, dir_tag(e), dir_offset(e));
   CHECK_DIR(d);
-  this->header->dirty = 1;
+  this->_writable_header()->dirty = 1;
   return res;
 }
 
@@ -1135,7 +1199,7 @@ Lrestart:
          The dirty bit is set in Directory::insert, Directory::overwrite, Directory::delete_entry and
          Directory::init_segment
        */
-      if (!stripe->directory.header->dirty) {
+      if (!stripe->directory.get_header()->dirty) {
         Dbg(dbg_ctl_cache_dir_sync, "Dir %s not dirty", stripe->hash_text.get());
         goto Ldone;
       }
@@ -1148,9 +1212,9 @@ Lrestart:
         }
         return EVENT_CONT;
       }
-      Dbg(dbg_ctl_cache_dir_sync, "pos: %" PRIu64 " Dir %s dirty...syncing to disk", stripe->directory.header->write_pos,
+      Dbg(dbg_ctl_cache_dir_sync, "pos: %" PRIu64 " Dir %s dirty...syncing to disk", stripe->directory.get_header()->write_pos,
           stripe->hash_text.get());
-      stripe->directory.header->dirty = 0;
+      stripe->directory.mark_clean();
       if (buflen < dirlen) {
         if (buf) {
           if (buf_huge) {
@@ -1170,13 +1234,12 @@ Lrestart:
           buf_huge = false;
         }
       }
-      stripe->directory.header->sync_serial++;
-      stripe->directory.footer->sync_serial = stripe->directory.header->sync_serial;
+      stripe->directory.set_sync_serial(stripe->directory.get_header()->sync_serial + 1);
       CHECK_DIR(d);
       memcpy(buf, stripe->directory.get_raw_dir(), dirlen);
       stripe->dir_sync_in_progress = true;
     }
-    size_t B     = stripe->directory.header->sync_serial & 1;
+    size_t B     = stripe->directory.get_header()->sync_serial & 1;
     off_t  start = stripe->skip + (B ? dirlen : 0);
 
     if (!writepos) {

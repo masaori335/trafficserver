@@ -23,6 +23,7 @@
  */
 
 #include "main.h"
+#include "DirectoryTestAccess.h"
 #include "test_doubles.h"
 
 #include "../CacheShm.h"
@@ -202,11 +203,11 @@ TEST_CASE("StripeSM::shutdown marks the stripe untrusted without touching the di
     REQUIRE(CacheShm::is_shm_pointer(stripe.directory.get_raw_dir()));
 
     stripe.clear_dir();
-    REQUIRE(stripe.directory.header->magic == STRIPE_MAGIC);
+    REQUIRE(stripe.directory.get_header()->magic == STRIPE_MAGIC);
 
     // Together these take the invalidate-then-still-write path.
-    stripe.io.aiocb.aio_fildes     = stripe.fd;
-    stripe.directory.header->dirty = 1;
+    stripe.io.aiocb.aio_fildes                           = stripe.fd;
+    DirectoryTestAccess::header(stripe.directory)->dirty = 1;
 
     {
       SCOPED_MUTEX_LOCK(lock, stripe.mutex, this_ethread());
@@ -218,11 +219,11 @@ TEST_CASE("StripeSM::shutdown marks the stripe untrusted without touching the di
     // The mark goes to the control segment; raw_dir -- which is also the pwrite source -- must come through untouched, so
     // the disk copy stays loadable.
     CHECK(stripe_marked_untrusted(0));
-    CHECK(stripe.directory.header->magic == STRIPE_MAGIC);
+    CHECK(stripe.directory.get_header()->magic == STRIPE_MAGIC);
 
     StripeHeaderFooter on_disk{};
     std::size_t        headers_read{};
-    const uint32_t     sync_serial = stripe.directory.footer->sync_serial;
+    const uint32_t     sync_serial = stripe.directory.get_footer()->sync_serial;
     fseek(file, stripe.skip + ((sync_serial & 1) ? stripe.dirlen() : 0), SEEK_SET);
     headers_read = fread(&on_disk, sizeof(on_disk), 1, file);
     REQUIRE(1 == headers_read);
@@ -365,8 +366,8 @@ TEST_CASE("StripeSM::shutdown marks a bad disk's stripe without writing to it", 
 
     disk.hw_sector_size = 512;
     stripe.clear_dir();
-    stripe.directory.header->dirty = 1;
-    const uint32_t serial_before   = stripe.directory.header->sync_serial;
+    DirectoryTestAccess::header(stripe.directory)->dirty = 1;
+    const uint32_t serial_before                         = stripe.directory.get_header()->sync_serial;
 
     SET_DISK_BAD((&disk));
     {
@@ -377,9 +378,9 @@ TEST_CASE("StripeSM::shutdown marks a bad disk's stripe without writing to it", 
     MUTEX_UNTAKE_LOCK(stripe.mutex, this_ethread());
 
     CHECK(stripe_marked_untrusted(0));
-    CHECK(stripe.directory.header->magic == STRIPE_MAGIC);
+    CHECK(stripe.directory.get_header()->magic == STRIPE_MAGIC);
     // Returned before the sync, so neither the serial nor the untouched A/B slot moved.
-    CHECK(stripe.directory.header->sync_serial == serial_before);
+    CHECK(stripe.directory.get_header()->sync_serial == serial_before);
 
     StripeHeaderFooter on_disk{};
     std::size_t        headers_read{};
@@ -492,7 +493,7 @@ TEST_CASE("A cyclic segment free list fails the attach gate", "[cache][shm]")
     REQUIRE(stripe.shm_directory_is_valid());
 
     Dir           *seg  = stripe.directory.get_segment(0);
-    const uint16_t head = stripe.directory.header->freelist[0];
+    const uint16_t head = stripe.directory.get_header()->freelist[0];
     Dir           *next = dir_in_seg(seg, dir_next(dir_in_seg(seg, head)));
     REQUIRE(dir_next(dir_in_seg(seg, head)) != 0);
 
@@ -529,7 +530,7 @@ TEST_CASE("An entry unlinked from the free list but never filled fails the attac
     REQUIRE(stripe.shm_directory_is_valid());
 
     Dir           *seg  = stripe.directory.get_segment(0);
-    const uint16_t head = stripe.directory.header->freelist[0];
+    const uint16_t head = stripe.directory.get_header()->freelist[0];
     Dir           *torn = dir_in_seg(seg, dir_next(dir_in_seg(seg, head)));
     REQUIRE(dir_next(dir_in_seg(seg, head)) != 0);
     REQUIRE(dir_next(torn) != 0);
@@ -578,9 +579,9 @@ TEST_CASE("An empty entry linked into a bucket chain fails the attach gate", "[c
     REQUIRE(stripe.shm_directory_is_valid());
 
     // Pop the head cleanly, the way _freelist_pop() does, then link it in without filling it.
-    const uint16_t head                  = stripe.directory.header->freelist[0];
-    Dir           *e                     = dir_in_seg(seg, head);
-    stripe.directory.header->freelist[0] = dir_next(e);
+    const uint16_t head                                        = stripe.directory.get_header()->freelist[0];
+    Dir           *e                                           = dir_in_seg(seg, head);
+    DirectoryTestAccess::header(stripe.directory)->freelist[0] = dir_next(e);
     dir_set_prev(dir_in_seg(seg, dir_next(e)), 0);
     dir_set_next(e, 0);
     dir_set_next(root, head);
@@ -618,9 +619,9 @@ TEST_CASE("An unquiesced write cursor fails the attach gate on its own", "[cache
     REQUIRE(stripe.shm_directory_is_valid());
 
     // Every cursor stays inside [start, skip + len], so only agg_pos != write_pos can be the reason.
-    stripe.directory.header->agg_pos = stripe.directory.header->write_pos + 512;
-    REQUIRE(stripe.directory.header->agg_pos <= stripe.skip + stripe.len);
-    REQUIRE(stripe.directory.header->write_pos >= stripe.start);
+    stripe.directory.begin_agg_write(512);
+    REQUIRE(stripe.directory.get_header()->agg_pos <= stripe.skip + stripe.len);
+    REQUIRE(stripe.directory.get_header()->write_pos >= stripe.start);
 
     CHECK_FALSE(stripe.shm_directory_is_valid());
   }
@@ -651,19 +652,19 @@ TEST_CASE("StripeSM::shutdown syncs the directory when the agg flush fails", "[c
 
     disk.hw_sector_size = 512;
     stripe.clear_dir();
-    REQUIRE(stripe.directory.header->magic == STRIPE_MAGIC);
+    REQUIRE(stripe.directory.get_header()->magic == STRIPE_MAGIC);
 
     // Only the flush must fail, so keep the AIO path out of it.
     stripe.set_io_not_in_progress();
-    stripe.directory.header->dirty = 1;
+    DirectoryTestAccess::header(stripe.directory)->dirty = 1;
 
     // A negative write_pos fails only the aggregation pwrite (EINVAL); the directory write is addressed from skip, so it
     // still lands. Breaking the shared fd instead would fail both.
     stripe.stage_pending_bytes(512);
-    stripe.directory.header->write_pos = -1;
+    DirectoryTestAccess::header(stripe.directory)->write_pos = -1;
 
-    const off_t    write_pos_before = stripe.directory.header->write_pos;
-    const uint32_t serial_before    = stripe.directory.header->sync_serial;
+    const off_t    write_pos_before = stripe.directory.get_header()->write_pos;
+    const uint32_t serial_before    = stripe.directory.get_header()->sync_serial;
 
     {
       SCOPED_MUTEX_LOCK(lock, stripe.mutex, this_ethread());
@@ -673,15 +674,15 @@ TEST_CASE("StripeSM::shutdown syncs the directory when the agg flush fails", "[c
     MUTEX_UNTAKE_LOCK(stripe.mutex, this_ethread());
 
     // Marked like the other two paths that cannot vouch for the directory; the cursor it leaves unquiesced is not durable.
-    CHECK(stripe.directory.header->write_pos == write_pos_before);
-    CHECK(stripe.directory.header->agg_pos != stripe.directory.header->write_pos);
-    CHECK(stripe.directory.header->magic == STRIPE_MAGIC);
+    CHECK(stripe.directory.get_header()->write_pos == write_pos_before);
+    CHECK(stripe.directory.get_header()->agg_pos != stripe.directory.get_header()->write_pos);
+    CHECK(stripe.directory.get_header()->magic == STRIPE_MAGIC);
     CHECK(stripe_marked_untrusted(0));
 
     // Pin the slot to the bumped serial: the early return this used to take left the serial alone, so reading the slot it
     // implies would just find what clear_dir() wrote and prove nothing.
     const uint32_t expect_serial = serial_before + 1;
-    REQUIRE(stripe.directory.header->sync_serial == expect_serial);
+    REQUIRE(stripe.directory.get_header()->sync_serial == expect_serial);
 
     StripeHeaderFooter on_disk{};
     std::size_t        headers_read{};
@@ -706,8 +707,8 @@ count_unflushed_entries(const Stripe &stripe)
   int count = 0;
   for (int i = 0; i < stripe.directory.entries(); i++) {
     const Dir *e = stripe.directory.get_entry(i);
-    if (!dir_is_empty(e) && dir_phase(e) == stripe.directory.header->phase &&
-        stripe.vol_offset(e) >= stripe.directory.header->write_pos) {
+    if (!dir_is_empty(e) && dir_phase(e) == stripe.directory.get_header()->phase &&
+        stripe.vol_offset(e) >= stripe.directory.get_header()->write_pos) {
       ++count;
     }
   }
@@ -745,7 +746,7 @@ TEST_CASE("An entry inserted after the shutdown snapshot does not survive the ne
     // Step 1. shutdown
     stripe.clear_dir();
     stripe.set_io_not_in_progress();
-    stripe.directory.header->dirty = dirty;
+    DirectoryTestAccess::header(stripe.directory)->dirty = dirty;
 
     // A sentinel, as sync_cache_dir_on_shutdown() uses, so the test thread does not hold the lock.
     char     shutdown_sentinel;
@@ -753,7 +754,7 @@ TEST_CASE("An entry inserted after the shutdown snapshot does not survive the ne
     // Stands in for process exit, even when a REQUIRE unwinds; a held mutex can't be destroyed.
     ts::PostScript release([&]() -> void { MUTEX_UNTAKE_LOCK(stripe.mutex, shutdown_thread); });
     stripe.shutdown(shutdown_thread);
-    snapshot_write_pos = stripe.directory.header->write_pos;
+    snapshot_write_pos = stripe.directory.get_header()->write_pos;
     REQUIRE(count_unflushed_entries(stripe) == 0);
 
     // Step 2. a writer arrives after shutdown
@@ -790,7 +791,7 @@ TEST_CASE("An entry inserted after the shutdown snapshot does not survive the ne
       }
     }
 
-    REQUIRE(stripe.directory.header->agg_pos == stripe.directory.header->write_pos);
+    REQUIRE(stripe.directory.get_header()->agg_pos == stripe.directory.get_header()->write_pos);
     CacheShm::mark_clean_shutdown();
   }
 
@@ -803,8 +804,8 @@ TEST_CASE("An entry inserted after the shutdown snapshot does not survive the ne
     GateStripe stripe{&disk, 10, 0};
     stripe.cache_vol = &cache_vol;
     REQUIRE(CacheShm::is_shm_pointer(stripe.directory.get_raw_dir()));
-    REQUIRE(stripe.directory.header->magic == STRIPE_MAGIC);
-    REQUIRE(stripe.directory.header->write_pos == snapshot_write_pos);
+    REQUIRE(stripe.directory.get_header()->magic == STRIPE_MAGIC);
+    REQUIRE(stripe.directory.get_header()->write_pos == snapshot_write_pos);
     REQUIRE(stripe.shm_directory_is_valid());
 
     CHECK(count_unflushed_entries(stripe) == 0);

@@ -168,8 +168,8 @@ inline int64_t
 cache_bytes_used(int index)
 {
   if (!DISK_BAD(gstripes[index]->disk)) {
-    if (!gstripes[index]->directory.header->cycle) {
-      return gstripes[index]->directory.header->write_pos - gstripes[index]->start;
+    if (!gstripes[index]->directory.get_header()->cycle) {
+      return gstripes[index]->directory.get_header()->write_pos - gstripes[index]->start;
     } else {
       return gstripes[index]->len - gstripes[index]->dirlen() - EVACUATION_SIZE;
     }
@@ -1496,16 +1496,16 @@ CacheProcessor::cacheInitialized()
 
   // Update stripe version data.
   if (gnstripes) { // start with whatever the first stripe is.
-    cacheProcessor.min_stripe_version = cacheProcessor.max_stripe_version = gstripes[0]->directory.header->version;
+    cacheProcessor.min_stripe_version = cacheProcessor.max_stripe_version = gstripes[0]->directory.get_header()->version;
   }
   // scan the rest of the stripes.
   for (int i = 1; i < gnstripes; i++) {
     StripeSM *v = gstripes[i];
-    if (v->directory.header->version < cacheProcessor.min_stripe_version) {
-      cacheProcessor.min_stripe_version = v->directory.header->version;
+    if (v->directory.get_header()->version < cacheProcessor.min_stripe_version) {
+      cacheProcessor.min_stripe_version = v->directory.get_header()->version;
     }
-    if (cacheProcessor.max_stripe_version < v->directory.header->version) {
-      cacheProcessor.max_stripe_version = v->directory.header->version;
+    if (cacheProcessor.max_stripe_version < v->directory.get_header()->version) {
+      cacheProcessor.max_stripe_version = v->directory.get_header()->version;
     }
   }
 
